@@ -1,0 +1,14 @@
+build/
+out/
+artifacts/
+third_party/slang/
+*.spv
+*.exr
+*.png
+!docs/screenshots/*.png
+.cache/
+compile_commands.json
+imgui.ini
+VP_VULKANINFO_*.json
+__pycache__/
+*.pyc

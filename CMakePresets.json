@@ -1,0 +1,73 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 28,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "linux-base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "CMAKE_CXX_STANDARD": "23",
+        "CMAKE_CXX_STANDARD_REQUIRED": "ON",
+        "CMAKE_CXX_EXTENSIONS": "OFF"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      }
+    },
+    {
+      "name": "linux-debug-vvl",
+      "displayName": "Linux Debug (Vulkan Validation + Sync Validation)",
+      "inherits": "linux-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "RELSIM_ENABLE_VVL_DEFAULT": "ON",
+        "CMAKE_CXX_FLAGS_DEBUG": "-O1 -g -fno-omit-frame-pointer"
+      }
+    },
+    {
+      "name": "linux-release-radv",
+      "displayName": "Linux Release (RADV Optimized -O3 -march=native)",
+      "inherits": "linux-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "RELSIM_ENABLE_VVL_DEFAULT": "OFF",
+        "CMAKE_CXX_FLAGS_RELEASE": "-O3 -march=native -DNDEBUG"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "linux-debug-vvl",
+      "configurePreset": "linux-debug-vvl"
+    },
+    {
+      "name": "linux-release-radv",
+      "configurePreset": "linux-release-radv"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "linux-debug-vvl",
+      "configurePreset": "linux-debug-vvl",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "linux-release-radv",
+      "configurePreset": "linux-release-radv",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}
