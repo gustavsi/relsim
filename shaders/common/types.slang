@@ -66,7 +66,13 @@ public struct PointStar {
     public uint   flags;
 };
 
-// Layout-identical to relsim::physics::CameraBoostPC (240 bytes <= 256 B Vulkan 1.4 limit)
+// Layout-identical to relsim::render::MeshGeomEntry (16 bytes)
+public struct MeshGeomEntry {
+    public uint64_t vert_bda;
+    public uint64_t idx_bda;
+};
+
+// Layout-identical to relsim::physics::CameraBoostPC (248 bytes <= 256 B Vulkan 1.4 limit)
 public struct CameraBoostPC {
     public double f_para;
     public double r_para;
@@ -112,4 +118,5 @@ public struct CameraBoostPC {
     public double           t_obs_scene;
     public uint             moving_group_count;
     public uint             pad_m2;
+    public uint64_t         mesh_table_bda;
 };

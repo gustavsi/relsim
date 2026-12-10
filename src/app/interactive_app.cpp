@@ -18,6 +18,7 @@
 #include <SDL3/SDL_vulkan.h>
 #endif
 
+#include "app/elite_gameplay.hpp"
 #include "app/spaceship_audio.hpp"
 #include "core/ktx2_loader.hpp"
 #include "core/swapchain_hdr.hpp"
@@ -30,6 +31,7 @@
 #include "render/bvh_manager.hpp"
 #include "render/cockpit_pass.hpp"
 #include "render/hud_imgui.hpp"
+#include "render/mesh_builder.hpp"
 #include "render/nebula_vdb_pass.hpp"
 #include "render/post_hdr_pass.hpp"
 #include "render/primary_ray_pass.hpp"
@@ -164,16 +166,28 @@ physics::AnalyticSphere makeStarSphere(const glm::dvec3& center, double radius,
     return sph;
 }
 
+struct InteractiveBlasSet {
+    uint32_t cube_idx       = 0;
+    uint32_t starship_idx   = 0;
+    uint32_t coriolis_idx   = 0;
+    uint32_t jump_gate_idx  = 0;
+    uint32_t asteroid0_idx  = 0;
+    uint32_t asteroid1_idx  = 0;
+};
+
+inline uint32_t packMeshCustomId(uint32_t blas_idx, uint32_t kind, uint32_t seq) {
+    return ((blas_idx & 0xFu) << 12u) | ((kind & 0xFu) << 8u) | (seq & 0xFFu);
+}
+
 // Real 1:1 Astrophysical Scale Star System (1 scene unit = 1 real kilometer, FP64 floating origin!)
-// - Orbital Jump Gate : 850 m radius at 1.8 km ahead
-// - Terra Nova (Earth): R = 6,371 km at ~21,880 km (high orbit!)
-// - Luna (Moon)       : R = 1,737 km at 384,650 km (real Earth-Moon distance!)
-// - Ares IV (Mars)    : R = 3,390 km at 0.52 AU (78,000,000 km!)
-// - Helios Prime (Sun): R = 696,340 km (109x Earth!) at EXACTLY 1.000 AU (149,597,871 km!)
-// - Gargantua (Sgr A*): R_s = 12,000,000 km (1,883x Earth, 17.2x Sun!) at 4.21 AU (630,000,000 km!)
-// - Rigel Beacon      : R = 54,000,000 km (78x Sun!) at 18.0 AU (2.7 billion km!)
-// - Orion Nebula      : 5.0 AU x 3.2 AU x 4.5 AU cloud at 12.0 AU!
-verify::SceneSetup buildInteractiveSpaceshipScene(uint32_t width, uint32_t height, uint32_t cube_blas_idx) {
+// - Sculpted Beveled Jump Gate Super-Ring (850 m radius at 1.8 km)
+// - Elite-style Beveled Coriolis Mega-Station (1.3 km across at 6.6 km)
+// - 3D Delta-Wedge Patrol Starships (static wingmen + relativistic 0.6c flyby ships)
+// - Craggy 3D Orbital Asteroid Field (14 rocky asteroids)
+// - Terra Nova (6,371 km Earth w/ enterable atmosphere), Luna (384,650 km), Ares IV (0.52 AU),
+//   Helios Prime (696,340 km Sun @ 1.00 AU), Gargantua (12,000,000 km R_s @ 4.21 AU), Orion Nebula (12 AU)
+verify::SceneSetup buildInteractiveSpaceshipScene(uint32_t width, uint32_t height,
+                                                  const InteractiveBlasSet& blas) {
     verify::SceneSetup s{};
     s.camera.width        = width;
     s.camera.height       = height;
@@ -186,49 +200,85 @@ verify::SceneSetup buildInteractiveSpaceshipScene(uint32_t width, uint32_t heigh
     s.enable_star_cat     = true;
     s.star_gain_scale     = 9.5f;
     s.enable_nebula       = true;
-    // 5.0 AU x 3.2 AU x 4.5 AU real interstellar emission cloud at 12.0 AU
     s.nebula_box_min      = {-375.0e6f, -240.0e6f, -2140.0e6f};
     s.nebula_box_max      = { 375.0e6f,  240.0e6f, -1465.0e6f};
-    s.nebula_gain         = 5.6e-10f; // Scale-invariant optical depth over 675,000,000 km path!
+    s.nebula_gain         = 5.6e-10f;
 
-    uint32_t cid = 0;
-    // 1. Real-scale Orbital Jump Gate right outside your spaceship (1.8 km ahead, 850 m ring radius!)
-    constexpr int kRingSegs = 12;
-    for (int i = 0; i < kRingSegs; ++i) {
-        const float ang = static_cast<float>(i) * (6.2831853f / static_cast<float>(kRingSegs));
-        glm::mat4 m(1.0f);
-        m = glm::translate(m, glm::vec3(std::cos(ang) * 0.85f, std::sin(ang) * 0.85f, -1.8f));
-        m = glm::rotate(m, ang, glm::vec3(0.0f, 0.0f, 1.0f));
-        m = glm::scale(m, glm::vec3(0.075f, 0.21f, 0.13f));
-        s.instances.push_back({m, cid++, cube_blas_idx});
+    uint32_t seq = 0;
+
+    // 1. Sculpted Continuous 24-Segment Beveled Titanium Jump Gate Super-Ring (2.4 km ahead, 850 m radius)
+    {
+        glm::mat4 mg = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, -2.4f));
+        mg = glm::scale(mg, glm::vec3(0.85f));
+        s.instances.push_back({mg, packMeshCustomId(blas.jump_gate_idx, 0u, seq++), blas.jump_gate_idx});
     }
 
-    // 2. Orbital Approach Beacon Buoys stretching 24 km out from the Jump Gate
-    for (int step = 1; step <= 6; ++step) {
-        const float z = -2.6f - static_cast<float>(step) * 3.6f;
-        const float spread = 1.4f + 0.25f * static_cast<float>(step);
-        for (int side : {-1, 1}) {
-            glm::mat4 m(1.0f);
-            m = glm::translate(m, glm::vec3(static_cast<float>(side) * spread, -0.55f, z));
-            m = glm::scale(m, glm::vec3(0.11f, 0.30f, 0.11f));
-            s.instances.push_back({m, cid++, cube_blas_idx});
-        }
+    // 2. Iconic Beveled Coriolis Mega-Station orbiting cleanly off starboard-bow (7.5 km away!)
+    {
+        glm::mat4 mc = glm::translate(glm::mat4(1.0f), glm::vec3(4.1f, 0.95f, -6.2f));
+        mc = glm::rotate(mc, -0.58f, glm::vec3(0.0f, 1.0f, 0.0f));
+        mc = glm::rotate(mc,  0.22f, glm::vec3(1.0f, 0.0f, 0.0f));
+        mc = glm::scale(mc, glm::vec3(0.68f));
+        s.instances.push_back({mc, packMeshCustomId(blas.coriolis_idx, 0u, seq++), blas.coriolis_idx});
     }
 
-    // 3. Relativistic passing orbital freighter probe (250 m hull, beta_obj = 0.6)
+    // 3. Detailed 3D Delta-Wedge Patrol Starships flanking the Jump Gate & Station
+    {
+        // Wingman 1 cruising port-side ahead of Jump Gate (showing sleek swept wings + glowing twin engines!)
+        glm::mat4 ms1 = glm::translate(glm::mat4(1.0f), glm::vec3(-0.78f, -0.22f, -2.9f));
+        ms1 = glm::rotate(ms1, 0.45f, glm::vec3(0.0f, 1.0f, 0.0f));
+        ms1 = glm::rotate(ms1, -0.18f, glm::vec3(0.0f, 0.0f, 1.0f));
+        ms1 = glm::scale(ms1, glm::vec3(0.18f));
+        s.instances.push_back({ms1, packMeshCustomId(blas.starship_idx, 1u, seq++), blas.starship_idx});
+
+        // Wingman 2 patrolling near the Coriolis Station docking bay
+        glm::mat4 ms2 = glm::translate(glm::mat4(1.0f), glm::vec3(1.65f, 0.32f, -4.3f));
+        ms2 = glm::rotate(ms2, -0.85f, glm::vec3(0.0f, 1.0f, 0.0f));
+        ms2 = glm::rotate(ms2,  0.15f, glm::vec3(1.0f, 0.0f, 0.0f));
+        ms2 = glm::scale(ms2, glm::vec3(0.16f));
+        s.instances.push_back({ms2, packMeshCustomId(blas.starship_idx, 1u, seq++), blas.starship_idx});
+    }
+
+    // 4. Craggy 3D Orbital Asteroid Field (12 displaced rocky asteroids around the Jump Gate sector)
+    const std::array<glm::vec4, 12> rocks = {{
+        {-3.4f,  1.4f, -4.8f, 0.24f},
+        {-4.6f, -1.8f, -7.2f, 0.34f},
+        { 4.8f, -1.5f, -4.5f, 0.28f},
+        { 1.2f,  2.2f, -6.4f, 0.22f},
+        {-2.1f,  2.6f, -8.5f, 0.31f},
+        { 5.6f,  2.4f, -9.2f, 0.38f},
+        {-1.8f, -2.4f, -5.2f, 0.20f},
+        { 2.5f, -2.8f, -8.8f, 0.30f},
+        {-6.2f,  0.4f, -9.5f, 0.42f},
+        { 0.4f, -3.5f, -11.0f, 0.36f},
+        { 6.8f, -0.6f, -13.5f, 0.45f},
+        {-5.0f,  3.2f, -12.8f, 0.40f},
+    }};
+    for (size_t i = 0; i < rocks.size(); ++i) {
+        const auto& rk = rocks[i];
+        const uint32_t ab = ((i & 1u) == 0u) ? blas.asteroid0_idx : blas.asteroid1_idx;
+        glm::mat4 ma = glm::translate(glm::mat4(1.0f), glm::vec3(rk.x, rk.y, rk.z));
+        ma = glm::rotate(ma, static_cast<float>(i) * 0.9f, glm::normalize(glm::vec3(0.4f, 0.8f, 0.3f)));
+        ma = glm::scale(ma, glm::vec3(rk.w));
+        s.instances.push_back({ma, packMeshCustomId(ab, 2u, seq++), ab});
+    }
+
+    // 5. Relativistic Passing Delta-Wedge Interceptor Starship (beta_obj = 0.58 streaking past the Jump Gate!)
     {
         render::MovingGroupInput mg{};
-        mg.x_obj0_world     = {1.4, 0.45, -2.8};
+        mg.x_obj0_world     = {1.4, 0.55, -3.4};
         mg.v_obj_hat        = {1.0, 0.0, 0.0};
-        mg.beta_obj         = 0.6;
+        mg.beta_obj         = 0.58;
         mg.bound_center_obj = {0.0f, 0.0f, 0.0f};
-        mg.bound_radius_obj = 0.5f;
+        mg.bound_radius_obj = 0.45f;
         mg.custom_id_base   = 0;
-        mg.instances_in_obj_frame.push_back({glm::scale(glm::mat4(1.0f), glm::vec3(0.24f, 0.08f, 0.12f)), 0, cube_blas_idx});
+        glm::mat4 ms = glm::rotate(glm::mat4(1.0f), -1.5707963f, glm::vec3(0.0f, 1.0f, 0.0f));
+        ms = glm::scale(ms, glm::vec3(0.22f));
+        mg.instances_in_obj_frame.push_back({ms, packMeshCustomId(blas.starship_idx, 1u, 1u), blas.starship_idx});
         s.moving_groups.push_back(std::move(mg));
     }
 
-    // 4. REAL 1:1 ASTROPHYSICAL PLANETS, MOON & STARS (exact radii & positions in km!)
+    // 6. REAL 1:1 ASTROPHYSICAL PLANETS, MOON & STARS (exact radii & positions in km!)
     s.spheres.push_back(makeWorldSphere({ -9400.0,      -3200.0,     -19500.0},     6371.0, {0.85f, 0.95f, 1.08f}, 201u)); // Terra Nova (Earth: 6,371 km)
     s.spheres.push_back(makeWorldSphere({125000.0,      36000.0,    -362000.0},     1737.0, {0.82f, 0.78f, 0.76f}, 100u)); // Luna (Moon: 1,737 km @ 384,650 km)
     s.spheres.push_back(makeWorldSphere({ 26.0e6,       -8.5e6,       -73.0e6},     3390.0, {1.05f, 0.72f, 0.45f}, 102u)); // Ares IV (Mars: 3,390 km @ 0.52 AU)
@@ -406,7 +456,21 @@ int runInteractiveApp(const InteractiveOptions& opts) {
         return 1;
     }
 
-    const uint32_t cube_blas_idx = bvh.buildCubeBlas(0.5f);
+    // Build GPU-only compacted BLASes for all detailed 3D sci-fi models (zero host AS builds!)
+    InteractiveBlasSet blas_set{};
+    blas_set.cube_idx = bvh.buildCubeBlas(0.5f);
+    {
+        const auto ship_m = render::generateStarshipMesh();
+        const auto stat_m = render::generateCoriolisStationMesh();
+        const auto gate_m = render::generateJumpGateRingMesh();
+        const auto ast0_m = render::generateAsteroidMesh(13u);
+        const auto ast1_m = render::generateAsteroidMesh(47u);
+        blas_set.starship_idx  = bvh.buildMeshBlas(ship_m.vertices, ship_m.indices);
+        blas_set.coriolis_idx  = bvh.buildMeshBlas(stat_m.vertices, stat_m.indices);
+        blas_set.jump_gate_idx = bvh.buildMeshBlas(gate_m.vertices, gate_m.indices);
+        blas_set.asteroid0_idx = bvh.buildMeshBlas(ast0_m.vertices, ast0_m.indices);
+        blas_set.asteroid1_idx = bvh.buildMeshBlas(ast1_m.vertices, ast1_m.indices);
+    }
     const render::SpectralBindings spec{
         .blackbody_lut_view = bb_lut_img.view,
         .blackbody_sampler  = bb_sampler,
@@ -500,6 +564,7 @@ int runInteractiveApp(const InteractiveOptions& opts) {
 
     render::HudControlState ctrl{};
     render::HudTelemetry    tel{};
+    EliteGameState          elite{};
     tel.cockpit.audio_active = audio_ok;
 
     // 6-DOF spaceship attitude, smooth angular momentum, true 3D Einstein 4-velocity u = gamma*beta & FP64 km coords!
@@ -515,6 +580,8 @@ int runInteractiveApp(const InteractiveOptions& opts) {
     float      sway_y         = 0.0f;
     float      g_kick         = 0.0f;
     bool       dragging       = false;
+    bool       rmb_laser_held = false;
+    bool       scan_pressed_ev = false;
     bool       running        = true;
     double     elapsed_s      = 0.0;
     uint32_t   frame_idx      = 0;
@@ -547,9 +614,9 @@ int runInteractiveApp(const InteractiveOptions& opts) {
     auto uploadScenePreset = [&]() {
         vkDeviceWaitIdle(ctx.device());
         if (ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace) {
-            active_scene = buildInteractiveSpaceshipScene(cur_w, cur_h, cube_blas_idx);
+            active_scene = buildInteractiveSpaceshipScene(cur_w, cur_h, blas_set);
             ctrl.kinematics_mode = render::KinematicsMode::Inertial;
-            ctrl.rapidity_eta    = 0.0; // Start at rest facing orbital ring gate; press RT/W to fly!
+            ctrl.rapidity_eta    = 0.0; // Start at rest facing Jump Gate & Coriolis Station; press RT/W to fly!
             ctrl.vfov_deg        = 60.0;
         } else if (ctrl.scene_preset == render::InteractiveScenePreset::TerrellPenrose) {
             active_scene = verify::buildGate3TerrellPenroseScene(cur_w, cur_h);
@@ -630,23 +697,17 @@ int runInteractiveApp(const InteractiveOptions& opts) {
                 }
             } else if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
                 switch (ev.gbutton.button) {
-                    case SDL_GAMEPAD_BUTTON_SOUTH: { // A: cycle Vision Adaptation mode
-                        const int next_v = (static_cast<int>(ctrl.vision_mode) + 1) % 4;
-                        ctrl.vision_mode    = static_cast<render::VisionAdaptationMode>(next_v);
-                        ctrl.bloom_strength = render::getVisionProfile(ctrl.vision_mode).default_bloom;
-                        audio.triggerChime(740.0f, 0.14f);
+                    case SDL_GAMEPAD_BUTTON_SOUTH: // A: Activate Relativistic Discovery Exo-Scanner!
+                        scan_pressed_ev = true;
                         break;
-                    }
                     case SDL_GAMEPAD_BUTTON_EAST: // B: full stop emergency brake
                         ctrl.rapidity_eta = 0.0;
                         u_world = glm::dvec3(0.0);
                         audio.triggerChime(330.0f, 0.16f);
                         break;
-                    case SDL_GAMEPAD_BUTTON_WEST: // X: toggle cockpit canopy HUD
-                        ctrl.enable_cockpit_hud = !ctrl.enable_cockpit_hud;
-                        audio.triggerChime(587.0f, 0.12f);
+                    case SDL_GAMEPAD_BUTTON_WEST: // X: handled continuously below for Twin Pulse Lasers!
                         break;
-                    case SDL_GAMEPAD_BUTTON_NORTH: // Y: reset ship position & pose
+                    case SDL_GAMEPAD_BUTTON_NORTH: // Y: reset ship position & pose back to Home System
                         ctrl.reset_position_req = true;
                         audio.triggerChime(523.0f, 0.14f);
                         break;
@@ -687,6 +748,9 @@ int runInteractiveApp(const InteractiveOptions& opts) {
                 if (ev.key.key == SDLK_M) {
                     ctrl.audio_muted = !ctrl.audio_muted;
                 }
+                if (ev.key.key == SDLK_F) {
+                    scan_pressed_ev = true;
+                }
                 if (ev.key.key == SDLK_V) {
                     const int next_v = (static_cast<int>(ctrl.vision_mode) + 1) % 4;
                     ctrl.vision_mode    = static_cast<render::VisionAdaptationMode>(next_v);
@@ -697,9 +761,11 @@ int runInteractiveApp(const InteractiveOptions& opts) {
                     ctrl.rocket_running = !ctrl.rocket_running;
                 }
             } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN && !hud.wantCaptureMouse()) {
-                if (ev.button.button == SDL_BUTTON_LEFT) dragging = true;
+                if (ev.button.button == SDL_BUTTON_LEFT)  dragging = true;
+                if (ev.button.button == SDL_BUTTON_RIGHT) rmb_laser_held = true;
             } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_UP) {
-                if (ev.button.button == SDL_BUTTON_LEFT) dragging = false;
+                if (ev.button.button == SDL_BUTTON_LEFT)  dragging = false;
+                if (ev.button.button == SDL_BUTTON_RIGHT) rmb_laser_held = false;
             } else if (ev.type == SDL_EVENT_MOUSE_MOTION && dragging && !hud.wantCaptureMouse()) {
                 const double sgn = ctrl.invert_pitch ? 1.0 : -1.0;
                 head_yaw   = std::clamp(head_yaw + static_cast<double>(ev.motion.xrel) * 0.003, -1.30, 1.30);
@@ -759,6 +825,8 @@ int runInteractiveApp(const InteractiveOptions& opts) {
             tel.cockpit.gamepad_connected = false;
             tel.cockpit.gamepad_name.clear();
         }
+        const bool laser_held = rmb_laser_held
+            || (gamepad && SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_WEST));
 
         if (!hud.wantCaptureKeyboard()) {
             const bool* keys = SDL_GetKeyboardState(nullptr);
@@ -937,21 +1005,40 @@ int runInteractiveApp(const InteractiveOptions& opts) {
             active_scene.camera.star_pos_pc  = glm::vec3(0.0f);
         }
 
-        // Feed real-time procedural stereo audio engine
+        // Tick Elite: Dangerous gameplay loop (Planetary Atmospheric Entry, Fuel Scoop, Scanner, Lasers, Contracts!)
+        std::string locked_nav_name;
+        for (const auto& m : tel.cockpit.nav_markers) {
+            if (m.is_locked) { locked_nav_name = m.name; break; }
+        }
+        if (ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace) {
+            const auto gev = tickEliteGameplay(
+                elite, ship_pos_km, u_world, cur_rs.beta, cur_rs.gamma,
+                rt_in, laser_held, scan_pressed_ev, locked_nav_name, dt_clamped);
+            ctrl.rapidity_eta = std::asinh(glm::length(u_world));
+            if (gev.scan_started)       audio.triggerChime(880.0f, 0.16f);
+            if (gev.discovery_logged)   audio.triggerChime(1046.5f, 0.22f);
+            if (gev.contract_completed) audio.triggerChime(1318.5f, 0.26f);
+        }
+        scan_pressed_ev = false;
+
+        // Feed real-time procedural stereo audio engine (engines, warp, RCS, re-entry roar, pulse lasers, fuel scoop!)
         {
             const float rcs_mag = std::clamp(std::abs(steer_yaw_in) + std::abs(steer_pitch_in)
                                            + std::abs(roll_in) + std::abs(strafe_x_in) + std::abs(strafe_y_in),
                                              0.0f, 1.0f);
             const float rcs_pan = std::clamp(steer_yaw_in + roll_in + strafe_x_in * 0.6f, -1.0f, 1.0f);
             SpaceshipAudioParams ap{};
-            ap.throttle_rt = rt_in;
-            ap.brake_lt    = lt_in;
-            ap.rcs_mag     = rcs_mag;
-            ap.rcs_pan     = rcs_pan;
-            ap.beta        = static_cast<float>(cur_rs.beta);
-            ap.log_gamma   = static_cast<float>(std::log(std::max(cur_rs.gamma, 1.0)));
-            ap.master_vol  = ctrl.audio_volume;
-            ap.muted       = ctrl.audio_muted;
+            ap.throttle_rt  = rt_in;
+            ap.brake_lt     = lt_in;
+            ap.rcs_mag      = rcs_mag;
+            ap.rcs_pan      = rcs_pan;
+            ap.beta         = static_cast<float>(cur_rs.beta);
+            ap.log_gamma    = static_cast<float>(std::log(std::max(cur_rs.gamma, 1.0)));
+            ap.reentry_heat = elite.reentry_heat;
+            ap.laser_fire   = elite.laser_fire;
+            ap.fuel_scoop   = elite.fuel_scoop;
+            ap.master_vol   = ctrl.audio_volume;
+            ap.muted        = ctrl.audio_muted;
             audio.update(ap);
         }
 
@@ -1004,8 +1091,9 @@ int runInteractiveApp(const InteractiveOptions& opts) {
             tel.cockpit.nav_markers.clear();
             if (ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace) {
                 struct Landmark { const char* name; glm::dvec3 pos_km; uint8_t kind; };
-                static constexpr std::array<Landmark, 7> kLandmarks = {{
-                    {"JUMP GATE",           {      0.0,       0.0,        -1.8}, 0},
+                static constexpr std::array<Landmark, 8> kLandmarks = {{
+                    {"JUMP GATE",           {      0.0,       0.0,        -2.4}, 0},
+                    {"CORIOLIS STATION",    {      4.1,       0.95,       -6.2}, 0},
                     {"TERRA NOVA",          {  -9400.0,   -3200.0,    -19500.0}, 1},
                     {"LUNA",                { 125000.0,   36000.0,   -362000.0}, 1},
                     {"ARES IV",             {  26.0e6,    -8.5e6,     -73.0e6 }, 1},
@@ -1075,6 +1163,29 @@ int runInteractiveApp(const InteractiveOptions& opts) {
             tel.cockpit.reverse_flight = (cur_rs.beta > 0.0005) && (glm::dot(v_dir, ship_forward) < -0.25);
             tel.cockpit.ship_pos       = glm::vec3(ship_pos_km);
             tel.cockpit.star_pos_pc    = star_pos_pc;
+
+            // Mirror Elite gameplay & planetary entry telemetry to HUD
+            tel.cockpit.credits          = elite.credits;
+            tel.cockpit.pilot_rank       = pilotRankFromCredits(elite.credits);
+            tel.cockpit.active_contract  = contractTitle(elite.active_contract);
+            tel.cockpit.hull_pct         = elite.hull_pct;
+            tel.cockpit.shield_pct       = elite.shield_pct;
+            tel.cockpit.fuel_pct         = elite.fuel_pct;
+            tel.cockpit.heat_pct         = elite.heat_pct;
+            tel.cockpit.in_orbital_mode  = elite.in_orbital_mode;
+            tel.cockpit.in_atmosphere    = elite.in_atmosphere;
+            tel.cockpit.nearest_body     = elite.nearest_body;
+            tel.cockpit.altitude_km      = elite.altitude_km;
+            tel.cockpit.vert_speed_kms   = elite.vert_speed_kms;
+            tel.cockpit.local_gravity_g  = elite.local_gravity_g;
+            tel.cockpit.reentry_heat     = elite.reentry_heat;
+            tel.cockpit.fuel_scoop       = elite.fuel_scoop;
+            tel.cockpit.scanning_active  = elite.scanning_active;
+            tel.cockpit.scan_progress    = elite.scan_progress;
+            tel.cockpit.scan_target_name = elite.scan_target_name;
+            tel.cockpit.banner_title     = elite.banner_title;
+            tel.cockpit.banner_sub       = elite.banner_sub;
+            tel.cockpit.banner_timer_s   = elite.banner_timer_s;
         }
 
         uint32_t rflags = 0u;
@@ -1180,7 +1291,8 @@ int runInteractiveApp(const InteractiveOptions& opts) {
             star_buf.bda, cur_star_count,
             active_has_tlas,
             mg_buf.bda, active_mg_count,
-            probe_buf.bda);
+            probe_buf.bda,
+            (ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace) ? bvh.meshTableBda() : 0ULL);
         const auto tlas_arr = bvh.tlasArray();
 
         auto linBarrier = [](VkCommandBuffer c) {
@@ -1262,6 +1374,10 @@ int runInteractiveApp(const InteractiveOptions& opts) {
             bhp.mw_gain       = (ctrl.vision_mode == render::VisionAdaptationMode::HumanEyeCockpitDay) ? 0.04f
                               : (ctrl.vision_mode == render::VisionAdaptationMode::Astrophotography)   ? 0.28f
                                                                                                        : 0.13f;
+            bhp.atmo_up       = elite.atmo_up;
+            bhp.atmo_density  = elite.atmo_density;
+            bhp.atmo_tint     = elite.atmo_tint;
+            bhp.atmo_sun_elev = elite.atmo_sun_elev;
             blackhole_pass.dispatch(cmd, active_scene.camera, diag_img.view,
                                     bb_lut_img.view, bb_sampler, linear_img.view, bhp);
             profilers[frame_idx].endPass(cmd, p_bh);
@@ -1288,8 +1404,8 @@ int runInteractiveApp(const InteractiveOptions& opts) {
             // Velocity vector transformed into ship-local coordinates (for 3D holo prograde & warp dust)
             const glm::dvec3 vel_ship = glm::normalize(glm::inverse(hull_q) * active_scene.camera.velocity_dir);
 
-            // Physical pilot eye position inside 3D cabin: G-force recoil + banking sway + subtle engine micro-vibration
-            const float vib = (rt_in * 0.0028f + lt_in * 0.0018f);
+            // Physical pilot eye position: G-force recoil + banking sway + engine & atmospheric re-entry buffeting!
+            const float vib = (rt_in * 0.0028f + lt_in * 0.0018f + elite.reentry_heat * 0.0085f);
             const float vx  = vib * std::sin(static_cast<float>(elapsed_s) * 47.0f);
             const float vy  = vib * std::cos(static_cast<float>(elapsed_s) * 61.0f);
             const glm::vec3 eye_pos(
@@ -1319,6 +1435,10 @@ int runInteractiveApp(const InteractiveOptions& opts) {
             cp.ship_roll       = ship_roll_vis;
             cp.ship_pitch      = static_cast<float>(ang_vel.x);
             cp.rcs_yaw         = steer_yaw_in;
+            cp.reentry_heat    = elite.reentry_heat;
+            cp.laser_fire      = elite.laser_fire;
+            cp.scan_wave       = elite.scan_wave;
+            cp.fuel_scoop      = elite.fuel_scoop;
             cp.enable_cockpit  = true;
             cp.enable_dust     = (ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace);
             cp.uncoupled_drift = ctrl.uncoupled_drift;

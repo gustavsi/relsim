@@ -131,38 +131,112 @@ float fbm3(float3 p) {
     return v;
 }
 
-float3 shadeSciFiHullXYZ(float3 p_hit, float3 n_face, float3 rd, float3 light_dir,
+float3 computeMeshNormalAndLocalPos(uint64_t mesh_table_bda, uint blas_id, uint prim_id,
+                                    float2 bary, float3x4 obj_to_world, float3 rd, float3 p_world, out float3 p_obj_exact) {
+    p_obj_exact = p_world;
+    if (mesh_table_bda == 0ULL) {
+        uint face = (prim_id / 2u) % 6u;
+        return (face == 0u) ? float3(0, 0, 1)
+             : (face == 1u) ? float3(0, 0, -1)
+             : (face == 2u) ? float3(1, 0, 0)
+             : (face == 3u) ? float3(-1, 0, 0)
+             : (face == 4u) ? float3(0, 1, 0)
+                            : float3(0, -1, 0);
+    }
+    MeshGeomEntry* tbl = (MeshGeomEntry*)mesh_table_bda;
+    MeshGeomEntry  ge  = tbl[blas_id];
+    float* verts = (float*)ge.vert_bda;
+    uint*  idxs  = (uint*)ge.idx_bda;
+
+    uint i0 = idxs[prim_id * 3u + 0u];
+    uint i1 = idxs[prim_id * 3u + 1u];
+    uint i2 = idxs[prim_id * 3u + 2u];
+    float3 v0 = float3(verts[i0 * 3u + 0u], verts[i0 * 3u + 1u], verts[i0 * 3u + 2u]);
+    float3 v1 = float3(verts[i1 * 3u + 0u], verts[i1 * 3u + 1u], verts[i1 * 3u + 2u]);
+    float3 v2 = float3(verts[i2 * 3u + 0u], verts[i2 * 3u + 1u], verts[i2 * 3u + 2u]);
+    // Exact barycentric object-space hit position for razor-sharp per-pixel armor seams, windows & glow!
+    p_obj_exact = v0 * (1.0 - bary.x - bary.y) + v1 * bary.x + v2 * bary.y;
+
+    float3 n_obj = normalize(cross(v1 - v0, v2 - v0));
+    float3 n_w   = normalize(float3(
+        dot(obj_to_world[0].xyz, n_obj),
+        dot(obj_to_world[1].xyz, n_obj),
+        dot(obj_to_world[2].xyz, n_obj)
+    ));
+    return (dot(n_w, rd) > 0.0) ? -n_w : n_w;
+}
+
+float3 shadeSciFiHullXYZ(float3 p_hit, float3 p_obj, float3 n_face, float3 rd, float3 light_dir,
                          float3 base_tint, float d4, uint inst_id) {
+    uint mesh_kind = (inst_id >> 8u) & 0xFu; // 0 = Station/Gate, 1 = Starship, 2 = Asteroid
     float3 v_dir = -rd;
     float3 h_dir = normalize(light_dir + v_dir);
     float  ndotl = max(dot(n_face, light_dir), 0.03);
     float  ndoth = max(dot(n_face, h_dir), 0.0);
     float  ndotv = max(dot(n_face, v_dir), 0.001);
 
-    // Triplanar hull armor plate seams & recessed tech panels
-    float2 uv = (abs(n_face.z) > 0.5) ? p_hit.xy
-              : (abs(n_face.x) > 0.5) ? p_hit.zy : p_hit.xz;
-    float2 g1 = abs(frac(uv * 1.15) - 0.5);
-    float2 g2 = abs(frac(uv * 3.45) - 0.5);
-    float  seam  = smoothstep(0.46, 0.495, max(g1.x, g1.y));
-    float  micro = smoothstep(0.47, 0.495, max(g2.x, g2.y));
-    float  tile_h = hash31(float3(floor(uv * 1.15), float(inst_id & 31u)));
+    // Craggy metallic-silicate Rocky Asteroid shading (mesh_kind == 2)
+    if (mesh_kind == 2u) {
+        float rock_n = fbm3(p_obj * 6.5 + float3(float(inst_id & 31u) * 2.3));
+        float crater = smoothstep(0.60, 0.85, fbm3(p_obj * 14.0));
+        float3 rock_rgb = lerp(float3(0.11, 0.10, 0.095), float3(0.28, 0.25, 0.22), rock_n)
+                        * (1.0 - 0.35 * crater);
+        float glint = pow(ndoth, 28.0) * smoothstep(0.68, 0.90, rock_n) * 0.25;
+        return rgbToXyzD65(rock_rgb * (ndotl * 1.35 + 0.03) + float3(0.85, 0.82, 0.78) * glint * ndotl) * d4;
+    }
 
-    // Metallic gunmetal titanium armor albedo + specular GGX sheen (in linear Rec.709 -> CIE XYZ)
-    float3 metal_rgb = base_tint * (0.09 + 0.09 * tile_h) * (1.0 - 0.58 * seam - 0.22 * micro);
-    float  rough = lerp(0.24, 0.48, tile_h);
+    // Triplanar armor plate seams in object space (crisp on any rotated ship/station!)
+    float2 uv = (abs(n_face.z) > 0.5) ? p_obj.xy
+              : (abs(n_face.x) > 0.5) ? p_obj.zy : p_obj.xz;
+    float2 g1 = abs(frac(uv * 3.5) - 0.5);
+    float2 g2 = abs(frac(uv * 9.0) - 0.5);
+    float  seam   = smoothstep(0.45, 0.495, max(g1.x, g1.y));
+    float  micro  = smoothstep(0.46, 0.495, max(g2.x, g2.y));
+    float  tile_h = hash31(float3(floor(uv * 3.5), float(inst_id & 31u)));
+
+    // Sleek Elite-style Starship Hull (mesh_kind == 1): dark obsidian + pearl titanium + glowing blue fusion thrusters!
+    if (mesh_kind == 1u) {
+        bool is_engine = (p_obj.z > 0.62) && (abs(p_obj.x) > 0.14) && (abs(p_obj.x) < 0.46);
+        bool is_canopy = (p_obj.y > 0.14) && (p_obj.z < -0.04) && (p_obj.z > -0.55) && (abs(p_obj.x) < 0.20);
+        if (is_engine) {
+            return rgbToXyzD65(float3(0.35, 1.35, 2.85)) * d4;
+        }
+        float3 hull_rgb = is_canopy
+            ? float3(0.02, 0.05, 0.08)
+            : lerp(float3(0.10, 0.12, 0.15), float3(0.26, 0.29, 0.34), tile_h) * (1.0 - 0.50 * seam);
+        float rough = is_canopy ? 0.08 : lerp(0.20, 0.38, tile_h);
+        float a2    = rough * rough;
+        float denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
+        float spec  = (a2 / max(3.14159 * denom * denom, 1e-4)) * (is_canopy ? 0.65 : 0.32);
+        float fres  = pow(1.0 - ndotv, 5.0);
+        float3 col_rgb = hull_rgb * (ndotl * 1.45 + 0.08)
+                       + (is_canopy ? float3(0.45, 0.85, 1.25) : float3(0.85, 0.92, 1.05)) * (spec * ndotl + fres * 0.24);
+        // Wingtip navigation lights (port red, starboard cyan-green)
+        if (abs(p_obj.x) > 1.02 && p_obj.y > 0.12) {
+            col_rgb += (p_obj.x < 0.0) ? float3(1.8, 0.22, 0.12) : float3(0.18, 1.65, 0.85);
+        }
+        return rgbToXyzD65(col_rgb) * d4;
+    }
+
+    // Coriolis Mega-Station & Orbital Jump Gate (mesh_kind == 0)
+    float3 metal_rgb = base_tint * (0.10 + 0.11 * tile_h) * (1.0 - 0.55 * seam - 0.20 * micro);
+    float  rough = lerp(0.22, 0.44, tile_h);
     float  a2    = rough * rough;
     float  denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
-    float  spec  = (a2 / max(3.14159 * denom * denom, 1e-4)) * 0.22;
+    float  spec  = (a2 / max(3.14159 * denom * denom, 1e-4)) * 0.26;
     float  fres  = pow(1.0 - ndotv, 5.0);
 
-    // Crisp recessed cyan/amber station windows & navigation strips
-    float win_cell = hash31(float3(floor(uv * 5.0), float(inst_id & 15u) + 3.1));
-    float win_mask = step(0.89, win_cell) * step(max(g2.x, g2.y), 0.22) * (1.0 - seam);
-    float3 win_col = ((inst_id & 1u) == 0u) ? float3(0.25, 0.85, 1.35) : float3(1.35, 0.72, 0.20);
+    // Docking mail-slot / inner jump-gate coil glow + illuminated habitat windows
+    float win_cell = hash31(float3(floor(uv * 11.0), float(inst_id & 15u) + 3.1));
+    float win_mask = step(0.86, win_cell) * step(max(g2.x, g2.y), 0.25) * (1.0 - seam);
+    float3 win_col = ((inst_id & 1u) == 0u) ? float3(0.25, 0.92, 1.45) : float3(1.45, 0.78, 0.22);
 
-    float3 col_rgb = metal_rgb * (ndotl * 1.25 + 0.06) + float3(0.75, 0.85, 1.0) * (spec * ndotl + fres * 0.12);
-    col_rgb += win_col * win_mask * 1.15;
+    float3 col_rgb = metal_rgb * (ndotl * 1.35 + 0.07) + float3(0.78, 0.88, 1.05) * (spec * ndotl + fres * 0.16);
+    col_rgb += win_col * win_mask * 1.25;
+    // Glowing inner warp-field emitter prongs on Jump Gate Ring
+    if (length(p_obj.xy) < 0.91 && length(p_obj.xy) > 0.76 && abs(p_obj.z) < 0.08) {
+        col_rgb += float3(0.22, 1.15, 1.85) * 1.35;
+    }
     return rgbToXyzD65(col_rgb) * d4;
 }
 
@@ -264,30 +338,40 @@ public TraceSampleResult traceRelativisticSample(double2 pixel_pos,
                     float3 spec_xyz = integrateShifted16BandToXYZ(b03, b47, b811, b1215, D_spec, use_beaming);
 
                     if ((pc.flags & kRelFlagRichVisuals) != 0u) {
-                        // Next-gen procedural continents, specular oceans, swirling cloud decks & night-side cities
-                        // Computed in linear Rec.709 RGB and converted cleanly to CIE XYZ D65!
+                        // Next-gen procedural continents, specular oceans, swirling cloud decks, night cities
+                        // + Adaptive Close-Range Surface Detail when entering planetary orbit & atmosphere!
                         float  mu_view = max(-dot(n_hit, rd_eval), 0.001);
                         float  elev    = fbm3(n_hit * 3.2 + float3(float(i) * 4.1, 1.7, 2.3));
                         float  detail  = fbm3(n_hit * 10.5 + float3(2.9, float(i) * 2.3, 5.1));
+                        // Close-range micro-terrain (mountains, ridges, craters) fades in smoothly below 0.5 R!
+                        float  close_f = smoothstep(s.radius * 0.65, s.radius * 0.02, t_world);
+                        float  micro_t = (close_f > 0.01) ? fbm3(n_hit * 95.0 + float3(4.2, -1.3, 7.1)) : 0.5;
+                        float  ultra_t = (close_f > 0.25) ? fbm3(n_hit * 420.0 + float3(-2.1, 8.4, 3.7)) : 0.5;
+                        float  elev_hi = elev + close_f * (0.14 * (micro_t - 0.5) + 0.06 * (ultra_t - 0.5));
                         float  cloud_n = fbm3(n_hit * 4.6 + float3(0.8 * elev, 3.2, -1.9));
                         float  clouds  = smoothstep(0.50, 0.78, cloud_n);
 
                         float3 surf_rgb;
                         float  ocean_mask = 0.0;
                         if (s.material_id >= 200u) {
-                            // Terran / Ocean world: deep sapphire oceans, lush emerald-ochre continents, polar ice
-                            ocean_mask = 1.0 - smoothstep(0.48, 0.53, elev);
+                            // Terran / Ocean world: sapphire oceans, coastal shoals, emerald valleys, alpine snow peaks
+                            ocean_mask    = 1.0 - smoothstep(0.48, 0.53, elev_hi);
+                            float coast   = smoothstep(0.46, 0.50, elev_hi) * (1.0 - smoothstep(0.51, 0.56, elev_hi));
+                            float alpine  = smoothstep(0.68, 0.80, elev_hi);
                             float ice_cap = smoothstep(0.75, 0.90, abs(n_hit.y) + 0.12 * detail);
-                            float3 ocean_c = float3(0.025, 0.075, 0.24);
-                            float3 land_c  = lerp(float3(0.09, 0.19, 0.07), float3(0.38, 0.28, 0.16), detail);
+                            float3 ocean_c = lerp(float3(0.018, 0.062, 0.21), float3(0.04, 0.18, 0.34), coast);
+                            float3 land_c  = lerp(float3(0.08, 0.18, 0.065), float3(0.36, 0.27, 0.16), detail);
+                            land_c         = lerp(land_c, float3(0.48, 0.45, 0.42) * (0.7 + 0.6 * ultra_t), alpine * close_f);
+                            land_c         = lerp(land_c, float3(0.82, 0.86, 0.92), smoothstep(0.76, 0.86, elev_hi) * close_f);
                             surf_rgb = lerp(land_c, ocean_c, ocean_mask);
                             surf_rgb = lerp(surf_rgb, float3(0.72, 0.78, 0.86), ice_cap);
                         } else {
-                            // Rust-terracotta / Canyon desert world with ridged strata
-                            float strata = 0.5 + 0.5 * sin(elev * 20.0 + detail * 5.0);
-                            float3 base_r = float3(0.42, 0.21, 0.11);
-                            surf_rgb = lerp(base_r * 0.45, base_r * 1.25, strata * detail);
-                            clouds *= 0.18;
+                            // Rust-terracotta / Canyon / Cratered lunar regolith with close-range rocky relief
+                            float strata = 0.5 + 0.5 * sin(elev_hi * 22.0 + detail * 5.0);
+                            float3 base_r = (s.material_id == 100u) ? float3(0.32, 0.31, 0.30) : float3(0.42, 0.21, 0.11);
+                            surf_rgb = lerp(base_r * 0.45, base_r * 1.25, strata * detail)
+                                     * (1.0 + close_f * 0.45 * (ultra_t - 0.5));
+                            clouds *= (s.material_id == 100u) ? 0.0 : 0.18;
                         }
 
                         // Ocean sun-glint GGX specular
@@ -365,16 +449,14 @@ public TraceSampleResult traceRelativisticSample(double2 pixel_pos,
 
             float d4        = use_beaming ? (D_obs * D_obs * D_obs * D_obs) : 1.0;
             float3 p_hit    = ro + t_best * rd;
-            uint face       = (prim_id / 2u) % 6u;
-            float3 n_face   = (face == 0u) ? float3(0, 0, 1)
-                            : (face == 1u) ? float3(0, 0, -1)
-                            : (face == 2u) ? float3(1, 0, 0)
-                            : (face == 3u) ? float3(-1, 0, 0)
-                            : (face == 4u) ? float3(0, 1, 0)
-                                           : float3(0, -1, 0);
+            uint blas_id    = (inst_id >> 12u) & 0xFu;
+            float3 p_obj;
+            float3 n_face   = computeMeshNormalAndLocalPos(
+                pc.mesh_table_bda, blas_id, prim_id, rq.CommittedTriangleBarycentrics(),
+                rq.CommittedObjectToWorld3x4(), rd, p_hit, p_obj);
 
             if ((pc.flags & kRelFlagRichVisuals) != 0u) {
-                rad_xyz = shadeSciFiHullXYZ(p_hit, n_face, rd, normalize(float3(0.55, 0.65, 0.52)),
+                rad_xyz = shadeSciFiHullXYZ(p_hit, p_obj, n_face, rd, normalize(float3(0.55, 0.65, 0.52)),
                                             float3(0.82, 0.92, 1.06), d4, inst_id);
             } else {
                 float face_tint = 0.35 + 0.10 * float(prim_id % 6u);
@@ -434,16 +516,14 @@ public TraceSampleResult traceRelativisticSample(double2 pixel_pos,
 
                     float d4 = use_beaming ? (D_best * D_best * D_best * D_best) : 1.0;
                     if ((pc.flags & kRelFlagRichVisuals) != 0u) {
-                        float3 p_obj = oray.o_obj + lam_obj * oray.d_obj;
-                        uint face = (prim_id / 2u) % 6u;
-                        float3 n_f = (face == 0u) ? float3(0, 0, 1)
-                                   : (face == 1u) ? float3(0, 0, -1)
-                                   : (face == 2u) ? float3(1, 0, 0)
-                                   : (face == 3u) ? float3(-1, 0, 0)
-                                   : (face == 4u) ? float3(0, 1, 0)
-                                                  : float3(0, -1, 0);
-                        rad_xyz = shadeSciFiHullXYZ(p_obj, n_f, oray.d_obj, normalize(float3(0.55, 0.65, 0.52)),
-                                                    float3(1.15, 0.92, 0.68), d4, inst_id + 7u);
+                        float3 p_obj_w = oray.o_obj + lam_obj * oray.d_obj;
+                        uint   blas_id = (inst_id >> 12u) & 0xFu;
+                        float3 p_obj;
+                        float3 n_f = computeMeshNormalAndLocalPos(
+                            pc.mesh_table_bda, blas_id, prim_id, rq.CommittedTriangleBarycentrics(),
+                            rq.CommittedObjectToWorld3x4(), oray.d_obj, p_obj_w, p_obj);
+                        rad_xyz = shadeSciFiHullXYZ(p_obj_w, p_obj, n_f, oray.d_obj, normalize(float3(0.55, 0.65, 0.52)),
+                                                    float3(1.10, 0.96, 0.82), d4, inst_id);
                     } else {
                         float face_tint = 0.45 + 0.08 * float(prim_id % 6u);
                         rad_xyz = float3(1.05, 0.92, 0.65) * face_tint * d4;

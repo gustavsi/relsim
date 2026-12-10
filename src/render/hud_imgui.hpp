@@ -156,6 +156,29 @@ struct CockpitTelemetry {
     glm::vec3   ship_pos{0.0f};
     glm::vec3   star_pos_pc{0.0f};
     std::vector<NavMarker3D> nav_markers;
+
+    // Elite: Dangerous gameplay & planetary entry telemetry
+    uint64_t    credits          = 1000;
+    std::string pilot_rank       = "AIMLESS";
+    std::string active_contract;
+    float       hull_pct         = 100.0f;
+    float       shield_pct       = 100.0f;
+    float       fuel_pct         = 100.0f;
+    float       heat_pct         = 24.0f;
+    bool        in_orbital_mode  = false;
+    bool        in_atmosphere    = false;
+    std::string nearest_body;
+    double      altitude_km      = 0.0;
+    double      vert_speed_kms   = 0.0;
+    float       local_gravity_g  = 0.0f;
+    float       reentry_heat     = 0.0f;
+    float       fuel_scoop       = 0.0f;
+    bool        scanning_active  = false;
+    float       scan_progress    = 0.0f;
+    std::string scan_target_name;
+    std::string banner_title;
+    std::string banner_sub;
+    float       banner_timer_s   = 0.0f;
 };
 
 struct HudTelemetry {

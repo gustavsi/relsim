@@ -44,8 +44,12 @@ struct CockpitPC {
     float    ship_pitch;
     float    rcs_yaw;
     uint32_t flags;
+    float    reentry_heat;
+    float    laser_fire;
+    float    scan_wave;
+    float    fuel_scoop;
 };
-static_assert(sizeof(CockpitPC) == 112);
+static_assert(sizeof(CockpitPC) == 128);
 static_assert(sizeof(CockpitPC) <= 256);
 
 } // namespace
@@ -154,6 +158,10 @@ void CockpitPass::dispatch(VkCommandBuffer cmd,
     pc.flags           = (p.enable_cockpit ? 1u : 0u)
                        | (p.enable_dust ? 2u : 0u)
                        | (p.uncoupled_drift ? 4u : 0u);
+    pc.reentry_heat    = p.reentry_heat;
+    pc.laser_fire      = p.laser_fire;
+    pc.scan_wave       = p.scan_wave;
+    pc.fuel_scoop      = p.fuel_scoop;
 
     VkDescriptorImageInfo  img_i{VK_NULL_HANDLE, io_linear_xyz_view, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorBufferInfo exp_b{exposure_buf, 0, exposure_buf_size};

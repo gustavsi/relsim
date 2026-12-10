@@ -92,8 +92,9 @@ struct CameraBoostPC {
     double   t_obs_scene; // c * t_obs in scene length units (meters or light-years)
     uint32_t moving_group_count;
     uint32_t pad_m2;
+    uint64_t mesh_table_bda; // Optional BDA to MeshGeomEntry[] for exact 3D BVH8 triangle normals
 };
-static_assert(sizeof(CameraBoostPC) == 240, "CameraBoostPC must be exactly 240 bytes");
+static_assert(sizeof(CameraBoostPC) == 248, "CameraBoostPC must be exactly 248 bytes");
 static_assert(sizeof(CameraBoostPC) <= 256, "CameraBoostPC must fit inside 256-byte Vulkan 1.4 push constants");
 
 // Analytic sphere descriptor (96 bytes, 16-byte aligned)
@@ -250,7 +251,8 @@ struct CameraConfig {
                                                       bool has_tlas,
                                                       uint64_t moving_groups_bda = 0,
                                                       uint32_t moving_group_count = 0,
-                                                      uint64_t probe_bda = 0) noexcept {
+                                                      uint64_t probe_bda = 0,
+                                                      uint64_t mesh_table_bda = 0) noexcept {
     const RapidityState rs = stateFromRapidity(cfg.rapidity_eta);
     const VelocityBasis vb = buildVelocityBasis(cfg.velocity_dir);
 
@@ -323,6 +325,7 @@ struct CameraConfig {
     pc.t_obs_scene        = cfg.t_obs_scene;
     pc.moving_group_count = moving_group_count;
     pc.pad_m2             = 0;
+    pc.mesh_table_bda     = mesh_table_bda;
     return pc;
 }
 

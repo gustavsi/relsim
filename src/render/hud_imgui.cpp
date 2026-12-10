@@ -375,27 +375,108 @@ void drawSpaceshipCockpitOverlay(const HudControlState& ctrl, const HudTelemetry
     }
 
     // ========================================================================
-    // 5. SUBTLE TOP-LEFT CONTROL HINT & TOP-RIGHT VISION/FPS STATUS BADGE
+    // 5. PLANETARY ORBITAL APPROACH / ATMOSPHERIC ENTRY LADDER & SCANNER RING
+    // ========================================================================
+    if (ck.in_orbital_mode) {
+        const float px = center.x;
+        const float py = center.y + min_dim * 0.21f;
+        char alt_str[32], orb_l1[96], orb_l2[96];
+        formatRealDistanceKm(ck.altitude_km, alt_str, sizeof(alt_str));
+        const char* phase = (ck.reentry_heat > 0.12f) ? "THERMAL RE-ENTRY"
+                          : ck.in_atmosphere          ? "ATMOSPHERIC FLIGHT"
+                                                      : "ORBITAL APPROACH";
+        const ImU32 pcol  = (ck.reentry_heat > 0.12f) ? IM_COL32(255, 115, 45, 240)
+                          : ck.in_atmosphere          ? c_cyan : c_green;
+        std::snprintf(orb_l1, sizeof(orb_l1), "%s  •  %s", phase, ck.nearest_body.c_str());
+        std::snprintf(orb_l2, sizeof(orb_l2), "ALT %s   |   V/S %+.1f km/s   |   %.2f G",
+                      alt_str, ck.vert_speed_kms, ck.local_gravity_g);
+        const ImVec2 s1 = ImGui::CalcTextSize(orb_l1);
+        const ImVec2 s2 = ImGui::CalcTextSize(orb_l2);
+        const float  bw = std::max(s1.x, s2.x) + 28.0f;
+        dl->AddRectFilled(ImVec2(px - bw * 0.5f, py - 4.0f), ImVec2(px + bw * 0.5f, py + 38.0f), c_panel_bg, 6.0f);
+        dl->AddRect(ImVec2(px - bw * 0.5f, py - 4.0f), ImVec2(px + bw * 0.5f, py + 38.0f), pcol, 6.0f, 0, 1.3f);
+        dl->AddText(ImVec2(px - s1.x * 0.5f, py),        pcol,      orb_l1);
+        dl->AddText(ImVec2(px - s2.x * 0.5f, py + 18.0f), c_text_hi, orb_l2);
+    }
+
+    // Active Discovery Scanner progress ring around center crosshair
+    if (ck.scanning_active) {
+        const float kPi = 3.14159265f;
+        const float sr  = 34.0f;
+        drawGlowArc(dl, center, sr, -0.5f * kPi, -0.5f * kPi + 2.0f * kPi * ck.scan_progress, c_cyan, 2.8f, 32);
+        char sbuf[96];
+        std::snprintf(sbuf, sizeof(sbuf), "SCANNING %s  %.0f%%",
+                      ck.scan_target_name.c_str(), ck.scan_progress * 100.0f);
+        const ImVec2 ssz = ImGui::CalcTextSize(sbuf);
+        dl->AddText(ImVec2(center.x - ssz.x * 0.5f, center.y + sr + 8.0f), c_cyan, sbuf);
+    }
+
+    // Fuel Scooping Alert near Helios Prime
+    if (ck.fuel_scoop > 0.05f) {
+        char fbuf[64];
+        std::snprintf(fbuf, sizeof(fbuf), "FUEL SCOOPING ACTIVE  •  FUEL %.0f%%", ck.fuel_pct);
+        const ImVec2 fsz = ImGui::CalcTextSize(fbuf);
+        const float  fy  = center.y - min_dim * 0.22f;
+        dl->AddRectFilled(ImVec2(center.x - fsz.x * 0.5f - 12.0f, fy - 4.0f),
+                          ImVec2(center.x + fsz.x * 0.5f + 12.0f, fy + fsz.y + 4.0f), c_panel_bg, 5.0f);
+        dl->AddText(ImVec2(center.x - fsz.x * 0.5f, fy), c_amber, fbuf);
+    }
+
+    // Transient Elite Discovery / Contract Complete Notification Banner
+    if (ck.banner_timer_s > 0.05f && !ck.banner_title.empty()) {
+        const float alpha = std::clamp(ck.banner_timer_s * 1.4f, 0.0f, 1.0f);
+        const ImU32 b_bg  = IM_COL32(8, 20, 32, static_cast<int>(195.0f * alpha));
+        const ImU32 b_hi  = IM_COL32(255, 198, 86, static_cast<int>(245.0f * alpha));
+        const ImU32 b_sub = IM_COL32(195, 240, 255, static_cast<int>(230.0f * alpha));
+        const ImVec2 s1 = ImGui::CalcTextSize(ck.banner_title.c_str());
+        const ImVec2 s2 = ImGui::CalcTextSize(ck.banner_sub.c_str());
+        const float  bw = std::max(s1.x, s2.x) + 34.0f;
+        const float  by = 76.0f;
+        dl->AddRectFilled(ImVec2(center.x - bw * 0.5f, by), ImVec2(center.x + bw * 0.5f, by + 44.0f), b_bg, 6.0f);
+        dl->AddRect(ImVec2(center.x - bw * 0.5f, by), ImVec2(center.x + bw * 0.5f, by + 44.0f), b_hi, 6.0f, 0, 1.4f);
+        dl->AddText(ImVec2(center.x - s1.x * 0.5f, by + 5.0f),  b_hi,  ck.banner_title.c_str());
+        dl->AddText(ImVec2(center.x - s2.x * 0.5f, by + 23.0f), b_sub, ck.banner_sub.c_str());
+    }
+
+    // ========================================================================
+    // 6. TOP-LEFT CONTROLS, TOP-RIGHT MISSION/CREDITS & BOTTOM-LEFT SHIP SYSTEMS
     // ========================================================================
     if (!ctrl.show_scientific_hud) {
         const char* hint = ck.gamepad_connected
-            ? "[RT/LT] Thrust  •  [L-Stick] Fly 3D  •  [R-Stick] Look  •  [LB/RB] Roll  •  [D-Pad] Strafe  •  [Start] Menu"
-            : "[W/S] Thrust  •  [A/D + Arrows] Fly 3D  •  [Drag] Look  •  [Q/E] Roll  •  [Tab] Menu";
+            ? "[RT/LT] Thrust • [L-Stick] Fly 3D • [R-Stick] Look • [A] Scan • [X] Lasers • [B] Stop • [Start] Menu"
+            : "[W/S] Thrust • [A/D+Arrows] Fly 3D • [Drag] Look • [F] Scan • [RClick] Lasers • [Tab] Menu";
         const ImVec2 hsz = ImGui::CalcTextSize(hint);
-        dl->AddRectFilled(ImVec2(12.0f, 10.0f), ImVec2(24.0f + hsz.x, 30.0f), IM_COL32(6, 12, 20, 120), 5.0f);
-        dl->AddText(ImVec2(18.0f, 13.0f), IM_COL32(150, 215, 235, 180), hint);
+        dl->AddRectFilled(ImVec2(12.0f, 10.0f), ImVec2(24.0f + hsz.x, 30.0f), IM_COL32(6, 12, 20, 125), 5.0f);
+        dl->AddText(ImVec2(18.0f, 13.0f), IM_COL32(150, 215, 235, 185), hint);
     }
+
+    // Top-right: Pilot Rank, Credits, Active Contract & Vision/FPS
     {
         const double fps = (tel.frame_ms > 1e-4) ? (1000.0 / tel.frame_ms) : 0.0;
-        const char* eye_short = (ctrl.vision_mode == VisionAdaptationMode::HumanEyeDarkAdapted) ? "EYE: DARK"
-                              : (ctrl.vision_mode == VisionAdaptationMode::HumanEyeCockpitDay)  ? "EYE: DAY"
-                              : (ctrl.vision_mode == VisionAdaptationMode::Astrophotography)    ? "ASTRO"
-                                                                                                : "RAW 1:1";
-        char rbadge[96];
-        std::snprintf(rbadge, sizeof(rbadge), "%s  •  %.0f FPS", eye_short, fps);
-        const ImVec2 rsz = ImGui::CalcTextSize(rbadge);
-        dl->AddRectFilled(ImVec2(w - rsz.x - 24.0f, 10.0f), ImVec2(w - 10.0f, 30.0f), IM_COL32(6, 12, 20, 120), 5.0f);
-        dl->AddText(ImVec2(w - rsz.x - 17.0f, 13.0f), c_text_sub, rbadge);
+        char r1[128], r2[144];
+        std::snprintf(r1, sizeof(r1), "CMDR %s  •  %llu CR  •  %.0f FPS",
+                      ck.pilot_rank.c_str(), static_cast<unsigned long long>(ck.credits), fps);
+        std::snprintf(r2, sizeof(r2), "CONTRACT: %s",
+                      ck.active_contract.empty() ? "FREE EXPLORATION" : ck.active_contract.c_str());
+        const ImVec2 s1 = ImGui::CalcTextSize(r1);
+        const ImVec2 s2 = ImGui::CalcTextSize(r2);
+        const float  bw = std::max(s1.x, s2.x) + 22.0f;
+        dl->AddRectFilled(ImVec2(w - bw - 12.0f, 10.0f), ImVec2(w - 12.0f, 52.0f), c_panel_bg, 6.0f);
+        dl->AddLine(ImVec2(w - 12.0f, 10.0f), ImVec2(w - 12.0f, 52.0f), c_amber, 2.2f);
+        dl->AddText(ImVec2(w - s1.x - 22.0f, 14.0f), c_amber,    r1);
+        dl->AddText(ImVec2(w - s2.x - 22.0f, 32.0f), c_text_sub, r2);
+    }
+
+    // Bottom-left compact Ship Systems status strip (SHD / FUEL / HEAT)
+    {
+        char sys_buf[96];
+        std::snprintf(sys_buf, sizeof(sys_buf), "SHD %.0f%%   FUEL %.0f%%   HEAT %.0f%%",
+                      ck.shield_pct, ck.fuel_pct, ck.heat_pct);
+        const ImVec2 ssz = ImGui::CalcTextSize(sys_buf);
+        const float  sy  = h - 32.0f;
+        const ImU32  hcol = (ck.heat_pct > 75.0f) ? IM_COL32(255, 95, 50, 240) : c_text_sub;
+        dl->AddRectFilled(ImVec2(14.0f, sy - 3.0f), ImVec2(30.0f + ssz.x, sy + ssz.y + 4.0f), c_panel_bg, 5.0f);
+        dl->AddText(ImVec2(22.0f, sy), hcol, sys_buf);
     }
 }
 #endif

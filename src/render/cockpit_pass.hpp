@@ -29,8 +29,12 @@ struct CockpitRenderParams {
     float     time_s         = 0.0f;
     float     ship_roll      = 0.0f;
     float     ship_pitch     = 0.0f;
-    float     rcs_yaw        = 0.0f;
-    bool      enable_cockpit = true;
+    float     rcs_yaw         = 0.0f;
+    float     reentry_heat    = 0.0f;
+    float     laser_fire      = 0.0f;
+    float     scan_wave       = 0.0f;
+    float     fuel_scoop      = 0.0f;
+    bool      enable_cockpit  = true;
     bool      enable_dust    = true;
     bool      uncoupled_drift = false;
 };

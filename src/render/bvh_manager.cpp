@@ -62,18 +62,34 @@ void BvhManager::shutdown() {
         core::destroyBuffer(*ctx_, b.vertex_buf);
         core::destroyBuffer(*ctx_, b.index_buf);
     }
+    core::destroyBuffer(*ctx_, mesh_table_buf_);
     blas_list_.clear();
     has_static_instances_ = false;
     dummy_blas_idx_       = UINT32_MAX;
     ctx_ = nullptr;
 }
 
+void BvhManager::syncMeshTableBuffer() {
+    if (!ctx_ || blas_list_.empty()) return;
+    std::vector<MeshGeomEntry> entries;
+    entries.reserve(blas_list_.size());
+    for (const auto& b : blas_list_) {
+        entries.push_back({b.vertex_buf.bda, b.index_buf.bda});
+    }
+    core::destroyBuffer(*ctx_, mesh_table_buf_);
+    mesh_table_buf_ = core::createBuffer(
+        *ctx_, entries.size() * sizeof(MeshGeomEntry),
+        VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+        VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, 0, true);
+    core::uploadToDeviceBuffer(*ctx_, entries.data(), entries.size() * sizeof(MeshGeomEntry), mesh_table_buf_);
+}
+
 uint32_t BvhManager::buildCubeBlas(float h) {
-    const std::array<float, 24> vertices = {
-        -h, -h, -h,   h, -h, -h,   h,  h, -h,  -h,  h, -h,
-        -h, -h,  h,   h, -h,  h,   h,  h,  h,  -h,  h,  h
+    const std::vector<glm::vec3> vertices = {
+        {-h, -h, -h}, { h, -h, -h}, { h,  h, -h}, {-h,  h, -h},
+        {-h, -h,  h}, { h, -h,  h}, { h,  h,  h}, {-h,  h,  h},
     };
-    const std::array<uint32_t, 36> indices = {
+    const std::vector<uint32_t> indices = {
         4, 5, 6,  4, 6, 7, // +Z
         1, 0, 3,  1, 3, 2, // -Z
         5, 1, 2,  5, 2, 6, // +X
@@ -81,27 +97,37 @@ uint32_t BvhManager::buildCubeBlas(float h) {
         7, 6, 2,  7, 2, 3, // +Y
         0, 1, 5,  0, 5, 4  // -Y
     };
+    return buildMeshBlas(vertices, indices);
+}
+
+uint32_t BvhManager::buildMeshBlas(const std::vector<glm::vec3>& vertices,
+                                   const std::vector<uint32_t>& indices) {
+    if (vertices.empty() || indices.size() < 3) {
+        return UINT32_MAX;
+    }
 
     BlasMesh mesh{};
     mesh.vertex_buf = core::createBuffer(
-        *ctx_, vertices.size() * sizeof(float),
-        VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR,
+        *ctx_, vertices.size() * sizeof(glm::vec3),
+        VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+            | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR,
         VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, 0, true);
 
     mesh.index_buf = core::createBuffer(
         *ctx_, indices.size() * sizeof(uint32_t),
-        VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR,
+        VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+            | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR,
         VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, 0, true);
 
-    core::uploadToDeviceBuffer(*ctx_, vertices.data(), vertices.size() * sizeof(float), mesh.vertex_buf);
+    core::uploadToDeviceBuffer(*ctx_, vertices.data(), vertices.size() * sizeof(glm::vec3), mesh.vertex_buf);
     core::uploadToDeviceBuffer(*ctx_, indices.data(), indices.size() * sizeof(uint32_t), mesh.index_buf);
 
     VkAccelerationStructureGeometryTrianglesDataKHR tri_data{};
     tri_data.sType                    = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
     tri_data.vertexFormat             = VK_FORMAT_R32G32B32_SFLOAT;
     tri_data.vertexData.deviceAddress = mesh.vertex_buf.bda;
-    tri_data.vertexStride             = sizeof(float) * 3;
-    tri_data.maxVertex                = 7;
+    tri_data.vertexStride             = sizeof(glm::vec3);
+    tri_data.maxVertex                = static_cast<uint32_t>(vertices.size() - 1);
     tri_data.indexType                = VK_INDEX_TYPE_UINT32;
     tri_data.indexData.deviceAddress  = mesh.index_buf.bda;
 
@@ -120,7 +146,7 @@ uint32_t BvhManager::buildCubeBlas(float h) {
     build_info.geometryCount = 1;
     build_info.pGeometries   = &geom;
 
-    const uint32_t prim_count = 12;
+    const uint32_t prim_count = static_cast<uint32_t>(indices.size() / 3);
     VkAccelerationStructureBuildSizesInfoKHR size_info{};
     size_info.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR;
     vkGetAccelerationStructureBuildSizesKHR(
@@ -229,6 +255,7 @@ uint32_t BvhManager::buildCubeBlas(float h) {
 
     const uint32_t idx = static_cast<uint32_t>(blas_list_.size());
     blas_list_.push_back(mesh);
+    syncMeshTableBuffer();
     if (dummy_blas_idx_ == UINT32_MAX) {
         dummy_blas_idx_ = idx;
     }

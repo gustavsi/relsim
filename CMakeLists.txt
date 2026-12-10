@@ -189,6 +189,7 @@ add_executable(relsim
     src/core/swapchain_hdr.cpp
     src/core/timestamp_profiler.cpp
     src/render/bvh_manager.cpp
+    src/render/mesh_builder.cpp
     src/render/atmosphere_lut.cpp
     src/render/primary_ray_pass.cpp
     src/render/ssaa_adaptive_pass.cpp

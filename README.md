@@ -57,9 +57,11 @@
 | **3D RCS Strafe (Up/Down/L/R)** | **D-Pad** | **Space** / **Left Ctrl** |
 | **Pilot Head-Look in 3D Cabin** | **Right Stick** (**R3** recenter) | **Left-Drag** (**R** recenter) |
 | **Toggle Pure Einstein Drift** | **L3** | **U** |
-| **Cycle Eye Adaptation Mode** | **A** | **V** |
+| **Discovery Exo-Scanner** | **A** | **F** |
+| **Fire Twin Pulse Lasers** | **X** (hold) | **Right-Click** (hold) |
 | **Emergency Full Stop ($\beta=0$)** | **B** | Menu button |
-| **Toggle 3D Cockpit & HUD** | **X** | **C** |
+| **Toggle 3D Cockpit & HUD** | Menu | **C** |
+| **Cycle Eye Adaptation Mode** | Menu | **V** |
 | **Return to Home Star System** | **Y** | Menu button |
 | **Flight Menu & Physics Lab** | **Start** / **Back** | **Tab** or **H** |
 | **Telephoto Zoom ($90^\circ \to 0.001^\circ$)** | — | **Scroll Wheel** |

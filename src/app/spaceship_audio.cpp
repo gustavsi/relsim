@@ -88,6 +88,9 @@ void SpaceshipAudio::update(const SpaceshipAudioParams& p) noexcept {
     tgt_rcs_pan_.store(std::clamp(p.rcs_pan, -1.0f, 1.0f), std::memory_order_relaxed);
     tgt_beta_.store(std::clamp(p.beta, 0.0f, 1.0f), std::memory_order_relaxed);
     tgt_log_gamma_.store(std::clamp(p.log_gamma, 0.0f, 15.0f), std::memory_order_relaxed);
+    tgt_reentry_.store(std::clamp(p.reentry_heat, 0.0f, 1.0f), std::memory_order_relaxed);
+    tgt_laser_.store(std::clamp(p.laser_fire, 0.0f, 1.0f), std::memory_order_relaxed);
+    tgt_scoop_.store(std::clamp(p.fuel_scoop, 0.0f, 1.0f), std::memory_order_relaxed);
     tgt_vol_.store(std::clamp(p.master_vol, 0.0f, 1.5f), std::memory_order_relaxed);
     tgt_muted_.store(p.muted, std::memory_order_relaxed);
 }
@@ -127,6 +130,9 @@ void SpaceshipAudio::synthesize(float* out_stereo, int frames) {
     const float t_rcs_pan   = tgt_rcs_pan_.load(std::memory_order_relaxed);
     const float t_beta      = tgt_beta_.load(std::memory_order_relaxed);
     const float t_log_gamma = tgt_log_gamma_.load(std::memory_order_relaxed);
+    const float t_reentry   = tgt_reentry_.load(std::memory_order_relaxed);
+    const float t_laser     = tgt_laser_.load(std::memory_order_relaxed);
+    const float t_scoop     = tgt_scoop_.load(std::memory_order_relaxed);
     const bool  muted       = tgt_muted_.load(std::memory_order_relaxed);
     const float t_vol       = muted ? 0.0f : tgt_vol_.load(std::memory_order_relaxed);
 
@@ -148,6 +154,9 @@ void SpaceshipAudio::synthesize(float* out_stereo, int frames) {
         sm_rcs_pan_   += (t_rcs_pan   - sm_rcs_pan_)   * kSmoothFast;
         sm_beta_      += (t_beta      - sm_beta_)      * kSmoothSlow;
         sm_log_gamma_ += (t_log_gamma - sm_log_gamma_) * kSmoothSlow;
+        sm_reentry_   += (t_reentry   - sm_reentry_)   * kSmoothFast;
+        sm_laser_     += (t_laser     - sm_laser_)     * (kSmoothFast * 2.5f);
+        sm_scoop_     += (t_scoop     - sm_scoop_)     * kSmoothSlow;
         sm_vol_       += (t_vol       - sm_vol_)       * kSmoothFast;
 
         // 1. Warm pressurized spaceship bridge reactor hum + subtle air circulation
@@ -218,9 +227,29 @@ void SpaceshipAudio::synthesize(float* out_stereo, int frames) {
             chime_env_ *= 0.99965f; // ~120 ms smooth decay
         }
 
+        // 7. Atmospheric Re-Entry Roar, Twin Pulse Lasers & Solar Fuel Scoop Shimmer
+        float fx_sig = 0.0f;
+        if (sm_reentry_ > 0.005f) {
+            const float n_atmo = fastNoise(rng_state_);
+            lp_atmo_ += (n_atmo - lp_atmo_) * (0.045f + 0.09f * sm_reentry_);
+            fx_sig += sm_reentry_ * lp_atmo_ * 0.72f;
+        }
+        if (sm_laser_ > 0.01f) {
+            // Rhythmic 8 Hz twin sci-fi pulse-laser frequency sweep
+            const float pulse_t = static_cast<float>(std::fmod(ph_lfo_ * 8.0, 1.0));
+            const double l_hz   = 920.0 * std::exp(-3.4 * static_cast<double>(pulse_t)) + 135.0;
+            ph_laser_ = wrapPhase(ph_laser_ + kTwoPi * l_hz / kSampleRate);
+            const float env = std::exp(-4.5f * pulse_t);
+            fx_sig += sm_laser_ * env * 0.24f * static_cast<float>(std::sin(ph_laser_) + 0.35 * std::sin(2.0 * ph_laser_));
+        }
+        if (sm_scoop_ > 0.005f) {
+            ph_scoop_ = wrapPhase(ph_scoop_ + kTwoPi * (196.0 + 95.0 * static_cast<double>(sm_scoop_)) / kSampleRate);
+            fx_sig += sm_scoop_ * 0.14f * static_cast<float>(std::sin(ph_scoop_) + 0.5 * std::sin(1.5 * ph_scoop_));
+        }
+
         // Stereo sum + gentle soft-clipping tanh limiter
-        const float mix_l = (cabin_hum + air_l + eng_sig + warp_l + lt_sig + rcs_l + chime_sig) * sm_vol_;
-        const float mix_r = (cabin_hum + air_r + eng_sig + warp_r + lt_sig + rcs_r + chime_sig) * sm_vol_;
+        const float mix_l = (cabin_hum + air_l + eng_sig + warp_l + lt_sig + rcs_l + chime_sig + fx_sig) * sm_vol_;
+        const float mix_r = (cabin_hum + air_r + eng_sig + warp_r + lt_sig + rcs_r + chime_sig + fx_sig) * sm_vol_;
         out_stereo[i * 2 + 0] = std::tanh(mix_l);
         out_stereo[i * 2 + 1] = std::tanh(mix_r);
     }
