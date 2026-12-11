@@ -136,7 +136,7 @@ void starCullMain(uint3 tid : SV_DispatchThreadID) {
             sph.temp_k        = st.teff_k;
             sph.material_id   = 2u;
             sph.rest_bol_flux = 1.0;
-            sph.pad0          = 0u;
+            sph.atmosphere_km = 0.0;
             sph.center_d_x    = double(rel_pc.x) * double(kParsecM);
             sph.center_d_y    = double(rel_pc.y) * double(kParsecM);
             sph.center_d_z    = double(rel_pc.z) * double(kParsecM);

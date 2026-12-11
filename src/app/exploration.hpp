@@ -13,10 +13,17 @@ namespace relsim::explore {
 inline constexpr double kmPerPc = physics::kParsecMeters / 1000.0;
 inline constexpr double kmPerAu = physics::kAuMeters / 1000.0;
 inline constexpr double chargeSeconds = 3.0;
+// The atlas keeps the first ten named systems per galaxy for guided routes and
+// streams thousands of additional deterministic systems from the same seed.
+// Their coordinates and planetary families are reproducible between launches.
+inline constexpr int generatedSystemsPerGalaxy = 16384;
 
 enum class Kind { Ocean, Rock, Desert, Ice, Gas, RingedGas, IceGiant, Cloud, Star, Gate, BlackHole, Nebula, Station };
 const char* description(Kind kind);
 bool hasSurface(Kind kind);
+
+inline constexpr double terraNovaAtmosphereKm = 420.0;
+inline constexpr double aresAtmosphereKm = 180.0;
 
 struct Body {
     std::string name;
@@ -26,8 +33,11 @@ struct Body {
     uint32_t seed;
     float temperature = 0;
     bool settled = false;
+    double atmosphereOverrideKm = 0;
 };
 
+double atmosphereHeightKm(const Body& body);
+float starfieldVisibility(double altitudeKm, double atmosphereKm);
 double surfaceRadius(const Body& body, glm::dvec3 normal);
 
 struct System {

@@ -6,7 +6,7 @@
 [![Slang](https://img.shields.io/badge/Shaders-Slang%20%E2%86%92%20SPIR--V%201.6-6f42c1)](#architecture)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
-Fly from the Helios jump gate to the cloud deck of an ocean world, plot a course to Saturn, or cross the Local Group and survey a star system in Andromeda. The native Linux cockpit combines relativistic six-axis flight with a fictional warp drive. The atlas contains **32 visitable systems** across the Milky Way, Andromeda and Triangulum.
+Fly from the Helios jump gate to the cloud deck of an ocean world, plot a course to Saturn, or cross the Local Group and survey a star system in Andromeda. The native Linux cockpit combines relativistic six-axis flight with a fictional warp drive. The atlas contains **49,154 deterministic visitable systems** across the Milky Way, Andromeda and Triangulum. Each galaxy exposes 16,384 seeded systems, while the first ten per galaxy retain named guided routes.
 
 ![A surveyed ocean world viewed from the relsim cockpit](docs/screenshots/exploration_orbit.png)
 
@@ -15,7 +15,7 @@ Fly from the Helios jump gate to the cloud deck of an ocean world, plot a course
 1. Launch `relsim` and press **G** or **View/Back** to open the navigation atlas. **Universe** opens the galaxy chart. Select a galaxy, a star system and a destination using the chart or its list.
 2. For a first stop, choose **Milky Way → Sol → Earth**. **Stand-off** frames the planet from space. **Low pass** places the ship 2 km above local terrain, looking toward the horizon.
 3. Press **J** or **Y** in the atlas. After a three-second charge, the cockpit turns toward the course and shows the remaining distance and travel time. Cruise speed is one light-year per second. Short routes take at least five seconds in transit. For long crossings, **RB** in the atlas cycles the travel clock through 1×, 1,000× and 100,000×. **J** or **Y** in flight cancels warp at your current position.
-4. After a low pass over land, use **Y** or **L** within 15 km of the surface to lower the gear. The ship descends onto the terrain and stays parked. Use the same button to lift off. Left stick steers, the right stick looks around, and **LB/RB** bank left and right. Assisted flight slows the throttle response near the surface for low-altitude maneuvers.
+4. After a low pass over land, use **Y** or **L** within 15 km of the surface to lower the gear. The ship descends onto the terrain and stays parked. Use the same button to lift off. Left stick steers, the right stick looks around, and **LB/RB** bank left and right. The stick rotates the hull. In space the ship coasts on its existing course until you fire a thruster. At high speed, turning the flight path takes sustained thrust. Surface speed assist allows fast descents and progressively reduces engine speed near touchdown. L3 or U bypasses that governor.
 5. Press **A** or **F** within four body radii to survey a nearby object. **Survey log** recalls discoveries across launches. Use **W/S** for thrust, steer with the arrows and toggle the cockpit with **C**. You can fly between neighboring systems under ordinary thrust, too.
 
 ![The navigation atlas with a route selected](docs/screenshots/exploration_atlas.png)
@@ -26,9 +26,9 @@ Fly from the Helios jump gate to the cloud deck of an ocean world, plot a course
 
 Local positions use kilometers in a double-precision system frame. System and galaxy offsets use parsecs. Warp advances the ship along the plotted displacement after the ordinary physics step. It preserves incoming proper velocity and keeps the sublight odometer independent of the fictional drive. Cruise integrates position as `dx = c u dτ` and coordinate time as `dt = γ dτ`, where `u = γβ`. The atlas reports three-dimensional distances. The system and galaxy charts compress their radial scale to keep nearby and distant targets selectable.
 
-Sol's eight planets use mean radii and approximate orbital semimajor axes. Their phases are fixed, illustrative placements. Earth and the other world surfaces use procedural geography. Alongside Sol and the original Helios scene, the atlas includes 30 seeded fictional systems. The Local Group layout represents approximate separations. The additional catalog stars provide the surrounding sky. [JPL planetary parameters](https://ssd.jpl.nasa.gov/planets/phys_par.html) · [JPL orbital elements](https://ssd.jpl.nasa.gov/planets/approx_pos.html)
+Sol's eight planets use mean radii and approximate orbital semimajor axes. Their phases are fixed, illustrative placements. Earth and the other world surfaces use procedural geography. Alongside Sol and the original Helios scene, the atlas includes 49,152 seeded fictional systems. Every generated system derives its star, orbital layout, planet family, radius, climate seed and surface relief from its galaxy and system address, so the same route is reproducible without a hand-authored planet list. The Local Group layout represents approximate separations. The additional catalog stars provide the surrounding sky. [JPL planetary parameters](https://ssd.jpl.nasa.gov/planets/phys_par.html) · [JPL orbital elements](https://ssd.jpl.nasa.gov/planets/approx_pos.html)
 
-The terrain renderer and ship contact use the same relief function on rocky, frozen, desert and ocean worlds. Ocean worlds have coastlines, grassland cover, water glint and a moving cloud deck above the ground. Saturn and some generated gas giants have ring systems. Near the ground, seeded trees and rocky outcrops provide scale during landing. Exploration takes place from the ship. Helios contracts and credits can be enabled in the flight menu.
+The terrain renderer and ship contact use the same relief function on rocky, frozen, desert and ocean worlds. Large-scale continental bands now shape mountain ranges and highlands that remain visible from orbit, while the close-range folds provide landing detail. The ocean-world material combines latitude, moisture, aridity and elevation into tropical forest, temperate grassland, desert, tundra, snow and alpine bands, with coastlines, water glint, layered cloud decks and aerial perspective through the atmosphere. Saturn and some generated gas giants have ring systems. Near the ground, seeded trees and rocky outcrops provide scale during landing. Exploration takes place from the ship. Helios contracts and credits can be enabled in the flight menu.
 
 ## Highlights
 
@@ -45,7 +45,7 @@ The terrain renderer and ship contact use the same relief function on rocky, fro
   - 64-stop EV auto-exposure (`-24 .. +40 EV`) with finite dark-adapted human pupil ceiling (`Human Eye Dark-Adapted`, `Cockpit Daylight`, `Astrophotography`, `Scientific 1:1`), Stockham Radix-2 2D FFT chromatic diffraction bloom, and switchable **ACES RGC (`l_cyan = 1.400`) + AgX** or **ACES 2.0 (Hellwig 2022 JMh)**.
   - Native Wayland `wp-color-management-v1` HDR10 PQ (`A2B10G10R10_UNORM + BT.2020 ST2084` with `VK_EXT_hdr_metadata`), Extended Linear scRGB, and sRGB fallback over Vulkan 1.4 Dynamic Rendering.
 - **Native SDL3 Gamepad + Procedural 48 kHz Stereo Starship Soundscape:**
-  - Plug-and-play controller support (`RT`/`LT` thrust & reverse, `Left Stick` 6-DOF flight, `Right Stick` 3D cockpit head-look, `LB/RB` roll, `D-Pad` 3D strafe, `L3` Pure Einstein Drift).
+  - Plug-and-play controller support (`RT`/`LT` thrust & reverse, `Left Stick` 6-DOF flight, `Right Stick` 3D cockpit head-look, `LB/RB` roll, `D-Pad` 3D strafe, `L3` surface speed assist toggle).
   - Real-time procedural stereo audio engine (zero external audio files): pressurized bridge reactor ambience, main fusion drive roar, Lorentz warp harmonic resonance scaling with $\beta$ & $\gamma$, retro-thruster hiss, stereo-panned RCS puffs, and cockpit chimes.
 
 ---
@@ -74,7 +74,7 @@ The terrain renderer and ship contact use the same relief function on rocky, fro
 | **Roll Spaceship** | **LB** / **RB** | **Q** / **E** |
 | **3D RCS Strafe (Up/Down/L/R)** | **D-Pad** | **Space** / **Left Ctrl** |
 | **Pilot Head-Look in 3D Cabin** | **Right Stick** (**R3** recenter) | **Left-Drag** (**R** recenter) |
-| **Toggle Pure Einstein Drift** | **L3** | **U** |
+| **Toggle surface speed assist** | **L3** | **U** |
 | **Survey / discovery scanner** | **A** | **F** |
 | **Fire Twin Pulse Lasers** | **X** (hold) | **Right-Click** (hold) |
 | **Emergency Full Stop ($\beta=0$)** | **B** | **B** or menu button |

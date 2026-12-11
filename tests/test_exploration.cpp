@@ -21,6 +21,76 @@ void finishWarp(Navigation& nav, const Atlas& atlas, Position& ship) {
     require(nav.advance(atlas, ship, nav.charging->duration + 0.001), "Unreachable destination");
 }
 
+void checkInertialFlight() {
+    using relsim::app::advanceDrive;
+    constexpr double c = relsim::physics::kSpeedOfLight / 1000.0;
+    const double beta = 3000.0 / c;
+    const glm::dvec3 initial(0, 0, -beta / std::sqrt(1.0-beta*beta));
+    System vacuum{"Vacuum", 0, {}, {}, 0};
+    for (int hz : {30, 60, 144}) {
+        double dt = 1.0 / hz;
+        glm::dvec3 u = initial, position(0), rate(0);
+        glm::dquat hull(1,0,0,0);
+        for (int n=0; n<hz; ++n) {
+            hull = relsim::app::steerShip(hull,rate,0,1,0,2.1,dt);
+            u = advanceDrive(u, hull * glm::dvec3(0), 1.25, 100, true, dt);
+            moveShip(vacuum,position,u,dt);
+        }
+        require((hull * glm::dvec3(0,0,-1)).z > 0.2, "Test ship did not turn past 90 degrees");
+        require(u == initial && glm::length(position-c*initial) < 1e-8, "Turning the hull bent a coasting trajectory");
+
+        for (int n=0; n<hz; ++n) u = advanceDrive(u, {1,0,0}, 1.25, 100, true, dt);
+        double turnDegrees = glm::degrees(std::atan2(u.x, -u.z));
+        require(u.z == initial.z && turnDegrees > 1.3 && turnDegrees < 1.5,
+                "Cross thrust erased forward momentum or exceeded lateral authority");
+    }
+    const auto retro = advanceDrive(initial, {0,0,1}, 1.25, 100, false, 0.01);
+    require(retro.z > initial.z && retro.z < 0 && retro.x == 0, "Retro thrust did not brake along its axis");
+    const auto localCoast = advanceDrive({0,0,-0.5/c}, {}, 1.25, 2, true, 0.05);
+    require(localCoast.z == -0.5/c, "Sub-limit surface coasting needs no corrective thrusters");
+}
+
+void checkDescent(const Atlas& atlas) {
+    constexpr double c = relsim::physics::kSpeedOfLight / 1000.0;
+    const auto& terra = atlas.at({0,0});
+    const auto up = glm::dvec3(0,0,1);
+    double ground = surfaceRadius(terra, up);
+    auto position = terra.km + up*(ground+15);
+    glm::dvec3 u(0);
+    relsim::app::EliteGameState elite;
+    double elapsed = 0;
+    constexpr double dt = 1.0/60;
+    while (glm::length(position-terra.km)-ground > 2.0 && elapsed < 20) {
+        double h = glm::length(position-terra.km)-ground;
+        u = relsim::app::advanceDrive(u, -up, 1.25, h, true, dt);
+        moveShip(atlas.systems[0],position,u,dt);
+        double gamma = std::sqrt(1.0+glm::dot(u,u));
+        relsim::app::tickEliteGameplay(elite,position,u,glm::length(u)/gamma,gamma,1,false,false,"",true,false,dt);
+        elapsed += dt;
+    }
+    require(elapsed < 7 && elapsed > 1.0, "Full-throttle approach from 15 to 2 km outside flight envelope");
+    const auto trim = relsim::app::advanceDrive({}, -0.1*up, 1.25, 0.01, true, dt);
+    require(glm::length(trim)*c < 0.005, "No fine throttle authority close to the ground");
+    std::printf("Terra Nova, 15 to 2 km, full throttle from rest: %.2f s\n", elapsed);
+}
+
+void checkAtmosphericSky(const Atlas& atlas) {
+    const double terraTop = atmosphereHeightKm(atlas.at({0,0}));
+    require(terraTop == terraNovaAtmosphereKm && starfieldVisibility(300,terraTop) == 0, "Stars leaked into Helios entry");
+    for (const auto& system : atlas.systems) for (const auto& body : system.bodies) {
+        const double top = atmosphereHeightKm(body);
+        if (top == 0) {
+            require(starfieldVisibility(0,top) == 1, "Lost stars in vacuum");
+            continue;
+        }
+        require(starfieldVisibility(0,top) == 0 && starfieldVisibility(top,top) == 0, "Stars below atmospheric boundary");
+        float fade = starfieldVisibility(1.1*top,top);
+        require(fade > 0 && fade < 1 && starfieldVisibility(1.21*top,top) == 1, "Space sky did not return smoothly");
+    }
+    require(atmosphereHeightKm(atlas.at({1,3})) > 0 && atmosphereHeightKm(atlas.at({0,1})) == 0,
+            "Earth and Luna must use different skies");
+}
+
 int main() {
     for (double bank : {-1.0, 1.0}) {
         glm::dvec3 angularRate(0);
@@ -29,7 +99,12 @@ int main() {
         require(wing.y < 0, "Bank input raised the selected wing");
     }
     const Atlas atlas, again;
-    require(atlas.galaxies.size() == 3 && atlas.systems.size() == 32, "Incomplete atlas");
+    require(atlas.galaxies.size() == 3 &&
+                atlas.systems.size() == 2 + size_t(3 * generatedSystemsPerGalaxy),
+            "Incomplete procedural atlas");
+    checkInertialFlight();
+    checkDescent(atlas);
+    checkAtmosphericSky(atlas);
     Navigation nav;
     Position ship;
     for (size_t i = 0; i < atlas.systems.size(); ++i) {
@@ -40,6 +115,8 @@ int main() {
             const auto& b = atlas.at(a);
             require(b.km == again.at(a).km && b.seed == again.at(a).seed, "Unstable world seed");
             require(b.radius > 0 && std::isfinite(glm::length(b.km)), "Invalid body");
+            // Exercise every guided route and a deterministic sample of the large catalog.
+            if (i >= 32 && (i % 257 != 0 || j != 0)) continue;
             nav.selected = a;
             nav.approach = Approach::StandOff;
             nav.engage();
@@ -76,7 +153,7 @@ int main() {
                      surfaceRadius(landed, glm::normalize(home.km - landed.km)) - 2) < 1e-5,
             "Lost local precision");
     nav.toggleLanding(atlas, home);
-    require(nav.landing.gear == Gear::Descending, "Gear refused low pass");
+    require(nav.landing.gear == Gear::Descending && nav.landing.duration < 4.0, "Low-pass landing too slow");
     const auto beforeDescent = home.km;
     nav.advanceLanding(atlas, home, nav.landing.duration * 0.5);
     require(glm::length(home.km - beforeDescent) > 0.6, "No intermediate descent");

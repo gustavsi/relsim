@@ -192,6 +192,7 @@ std::vector<physics::AnalyticSphere> systemSpheres(const explore::System& system
         default: continue; // The gate, nebula and black hole have dedicated passes.
         }
         auto sphere = makeWorldSphere(body.km, body.radius, glm::vec3(1), material);
+        sphere.atmosphere_km = float(explore::atmosphereHeightKm(body));
         const auto light = glm::normalize(sun.km - body.km);
         for (int axis = 0; axis < 3; ++axis) sphere.light_dir[axis] = float(light[axis]);
         sphere.surface_seed = (body.seed & 0x00ffffffu) | (body.settled ? 0x80000000u : 0u);
@@ -852,9 +853,9 @@ int runInteractiveApp(const InteractiveOptions& opts) {
                         else if (ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace) nav.toggleLanding(atlas, ship);
                         audio.triggerChime(523.0f, 0.14f);
                         break;
-                    case SDL_GAMEPAD_BUTTON_LEFT_STICK: // L3: toggle Uncoupled Newtonian Drift vs Fly-By-Wire
-                        ctrl.uncoupled_drift = !ctrl.uncoupled_drift;
-                        audio.triggerChime(ctrl.uncoupled_drift ? 440.0f : 660.0f, 0.14f);
+                    case SDL_GAMEPAD_BUTTON_LEFT_STICK: // L3: toggle the surface speed governor
+                        ctrl.surface_speed_assist = !ctrl.surface_speed_assist;
+                        audio.triggerChime(ctrl.surface_speed_assist ? 660.0f : 440.0f, 0.14f);
                         break;
                     case SDL_GAMEPAD_BUTTON_RIGHT_STICK: // R3: recenter pilot head
                         ctrl.recenter_head_req = true;
@@ -896,8 +897,8 @@ int runInteractiveApp(const InteractiveOptions& opts) {
                     audio.triggerChime(880.0f, 0.10f);
                 }
                 if (ev.key.key == SDLK_U) {
-                    ctrl.uncoupled_drift = !ctrl.uncoupled_drift;
-                    audio.triggerChime(ctrl.uncoupled_drift ? 440.0f : 660.0f, 0.14f);
+                    ctrl.surface_speed_assist = !ctrl.surface_speed_assist;
+                    audio.triggerChime(ctrl.surface_speed_assist ? 660.0f : 440.0f, 0.14f);
                 }
                 if (ev.key.key == SDLK_M) {
                     ctrl.audio_muted = !ctrl.audio_muted;
@@ -1052,9 +1053,8 @@ int runInteractiveApp(const InteractiveOptions& opts) {
             const glm::dvec3 thrust_dir_vec = ship_forward * static_cast<double>(net_thrust)
                                             + ship_right   * (static_cast<double>(strafe_x_in) * 0.55)
                                             + ship_up      * (static_cast<double>(strafe_y_in) * 0.55);
-            const double u_mag = glm::length(u_world);
             double groundKm = 100;
-            if (!ctrl.uncoupled_drift && !inWarp)
+            if (ctrl.surface_speed_assist && !inWarp)
                 for (const auto& b : atlas.systems[ship.system].bodies) {
                     if (!explore::hasSurface(b.kind)) continue;
                     const auto radial = ship.km - b.km;
@@ -1064,38 +1064,9 @@ int runInteractiveApp(const InteractiveOptions& opts) {
                 }
             if (surfaceSequence) {
                 u_world = {};
-            } else if (groundKm < 100 && !inWarp) {
-                // Meter-scale control at touchdown and progressively faster flight toward orbit.
-                const double speedKmS = (0.055 + 0.015 * std::pow(std::max(0.0, groundKm), 1.55)) * ctrl.thrust_sensitivity;
-                const auto desired = thrust_dir_vec * (speedKmS / 299792.458);
-                u_world += (desired - u_world) * -std::expm1(-2.2 * dt_clamped);
-            } else if (glm::length(thrust_dir_vec) > 1e-5) {
-                // Multi-scale logarithmic proper-velocity throttle:
-                //   0..2s RT: 1 km/s .. 500 km/s (crisp orbital flight around Jump Gate & Terra Nova!)
-                //   2..5s RT: 0.01c .. 0.95c (Moon in ~2s, planetary cruise!)
-                //   5..9s RT: gamma = 10 .. 500+ (Sun 1 AU in ~10s, Gargantua 4.2 AU in ~12s!)
-                //   9..13s RT: gamma = 1,000 .. 100,000+ (interstellar light-year crossing!)
-                const double accel = static_cast<double>(ctrl.thrust_sensitivity) * (0.00045 + 1.05 * u_mag);
-                u_world += thrust_dir_vec * (accel * dt_clamped);
-                const double new_mag = glm::length(u_world);
-                constexpr double kMaxU = 250000.0; // Up to gamma = 250,000!
-                if (new_mag > kMaxU) {
-                    u_world *= (kMaxU / new_mag);
-                }
-            }
-
-            // In Easy Fly-By-Wire mode, gently carve 3D velocity direction toward ship nose (or tail if flying backward)
-            const double u_now = glm::length(u_world);
-            if (!inWarp && !ctrl.uncoupled_drift && u_now > 1e-6 && std::abs(strafe_x_in) < 0.05f && std::abs(strafe_y_in) < 0.05f) {
-                const glm::dvec3 u_hat   = u_world / u_now;
-                const double     fwd_dot = glm::dot(u_hat, ship_forward);
-                const glm::dvec3 target_dir = (fwd_dot >= -0.25) ? ship_forward : -ship_forward;
-                const double     carve   = std::clamp(dt_clamped * (4.2 + 2.5 * static_cast<double>(rt_in)), 0.02, 0.45);
-                const glm::dvec3 blended = u_hat * (1.0 - carve) + target_dir * carve;
-                const double     blen    = glm::length(blended);
-                if (blen > 1e-6) {
-                    u_world = (blended / blen) * u_now;
-                }
+            } else if (!inWarp) {
+                u_world = advanceDrive(u_world, thrust_dir_vec, ctrl.thrust_sensitivity, groundKm,
+                                       ctrl.surface_speed_assist, dt_clamped);
             }
 
             const double final_u = glm::length(u_world);
@@ -1379,6 +1350,24 @@ int runInteractiveApp(const InteractiveOptions& opts) {
         }
         active_scene.camera.rel_flags = rflags;
 
+        float spaceVisibility = 1.0f;
+        uint32_t atmosphereIndex = UINT32_MAX;
+        if (ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace) {
+            double nearest = 20.0;
+            for (uint32_t i = 0; i < active_scene.spheres.size(); ++i) {
+                const auto& s = active_scene.spheres[i];
+                if (s.atmosphere_km <= 0) continue;
+                const glm::dvec3 center(s.center_d[0], s.center_d[1], s.center_d[2]);
+                const double distance = glm::length(ship.km - center);
+                spaceVisibility = std::min(spaceVisibility,
+                    explore::starfieldVisibility(distance - s.radius_d, s.atmosphere_km));
+                const double radii = distance / s.radius_d;
+                if (radii < nearest) {
+                    nearest = radii;
+                    atmosphereIndex = i;
+                }
+            }
+        }
         // Wait for current frame-in-flight fence
         vkWaitForFences(ctx.device(), 1, &in_flight_fences[frame_idx], VK_TRUE, UINT64_MAX);
         if (total_frames >= kFramesInFlight) {
@@ -1393,7 +1382,7 @@ int runInteractiveApp(const InteractiveOptions& opts) {
             tel.exposure          = post_hdr.readbackExposure();
             tel.hist_256          = post_hdr.readbackHistogram256();
             tel.active_ssaa_tiles = ctrl.enable_ssaa ? ssaa_pass.readbackActiveTileCount() : 0u;
-            tel.star_stats        = ctrl.enable_stars ? star_pipe.readbackStats() : render::StarPipelineStats{};
+            tel.star_stats        = ctrl.enable_stars && spaceVisibility > 0 ? star_pipe.readbackStats() : render::StarPipelineStats{};
         }
 
         uint32_t sc_img_idx = 0;
@@ -1418,7 +1407,7 @@ int runInteractiveApp(const InteractiveOptions& opts) {
         hud.beginFrame(ctrl.show_scientific_hud && !nav.mapOpen);
         if (!nav.mapOpen) hud.buildScientificHud(ctrl, tel);
         if (ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace)
-            atlasMap.draw(atlas, ship, nav);
+            atlasMap.draw(atlas, ship, nav, spaceVisibility);
 
         VkCommandBuffer cmd = cmds[frame_idx];
         vkResetCommandBuffer(cmd, 0);
@@ -1477,25 +1466,10 @@ int runInteractiveApp(const InteractiveOptions& opts) {
             mg_buf.bda, active_mg_count,
             probe_buf.bda,
             (ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace) ? bvh.meshTableBda() : 0ULL);
-        float skyVisibility = 1.0f;
         pc.visual_time_s = float(std::fmod(elapsed_s, 3600.0));
-        if (ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace) {
-            double nearest = 20.0;
-            for (uint32_t i = 0; i < active_scene.spheres.size(); ++i) {
-                const auto& s = active_scene.spheres[i];
-                if (s.material_id != 201 && s.material_id != 102 && s.material_id != 206) continue;
-                const glm::dvec3 center(s.center_d[0], s.center_d[1], s.center_d[2]);
-                const double radii = glm::length(ship.km - center) / s.radius_d;
-                if (radii < nearest) {
-                    nearest = radii;
-                    pc.atmosphere_index = i;
-                    const auto up = (ship.km-center) / std::max(1e-9, radii*s.radius_d);
-                    const auto light = glm::dvec3(s.light_dir[0],s.light_dir[1],s.light_dir[2]);
-                    double daylight = glm::smoothstep(-0.12, 0.10, glm::dot(up,light));
-                    skyVisibility = float(1.0 - daylight*(1.0-glm::smoothstep(1.0008,1.014,radii)));
-                }
-            }
-        }
+        pc.space_visibility = spaceVisibility;
+        pc.atmosphere_index = atmosphereIndex;
+        if (spaceVisibility == 0) pc.star_count = 0;
         const auto tlas_arr = bvh.tlasArray();
 
         auto linBarrier = [](VkCommandBuffer c) {
@@ -1513,8 +1487,10 @@ int runInteractiveApp(const InteractiveOptions& opts) {
         profilers[frame_idx].endPass(cmd, p_ray);
 
         const bool use_ssaa      = ctrl.enable_ssaa && (ctrl.scene_preset != render::InteractiveScenePreset::CmbExtreme);
-        const bool use_nebula    = ship.system == 0 && ctrl.enable_nebula && (ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace);
-        const bool use_stars     = ctrl.enable_stars && skyVisibility > 0.001f && (ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace);
+        const bool use_nebula    = pc.space_visibility > 0 && ship.system == 0 && ctrl.enable_nebula && (ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace);
+        const bool use_stars     = ctrl.enable_stars && pc.space_visibility > 0.001f && (ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace);
+        const bool spaceDust = ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace &&
+                               pc.space_visibility >= 1.0f && ctrl.enable_stars;
         const bool use_blackhole = (ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace);
 
         if (use_ssaa || use_nebula || use_stars || use_blackhole) {
@@ -1547,14 +1523,14 @@ int runInteractiveApp(const InteractiveOptions& opts) {
             const float dust_sigma_scaled = 0.06f * (64.0f / 480.0e6f); // Scale-invariant optical extinction over 3.2 AU!
             nebula_pass.dispatch(cmd, active_scene.camera, neb_min, neb_max,
                                  diag_img.view, linear_img.view,
-                                 active_scene.nebula_gain * vision.nebula_gain_mult, dust_sigma_scaled);
+                                 active_scene.nebula_gain * vision.nebula_gain_mult * pc.space_visibility, dust_sigma_scaled);
             profilers[frame_idx].endPass(cmd, p_neb);
         }
 
         if (use_stars) {
             linBarrier(cmd);
             const uint32_t p_st = profilers[frame_idx].beginPass(cmd, "star_catalog_wave64");
-            const float star_gain = vision.star_gain_scale * ctrl.star_brightness_mult * skyVisibility;
+            const float star_gain = vision.star_gain_scale * ctrl.star_brightness_mult * pc.space_visibility;
             star_pipe.dispatch(cmd, active_scene.camera, bb_lut_img.view, bb_sampler,
                                diag_img.view, linear_img.view, vision.ev_cull_floor, star_gain);
             profilers[frame_idx].endPass(cmd, p_st);
@@ -1582,7 +1558,7 @@ int runInteractiveApp(const InteractiveOptions& opts) {
             bhp.atmo_density  = pc.atmosphere_index == UINT32_MAX ? elite.atmo_density : 0.f;
             bhp.atmo_tint     = elite.atmo_tint;
             bhp.atmo_sun_elev = elite.atmo_sun_elev;
-            bhp.mw_gain *= skyVisibility;
+            bhp.mw_gain *= pc.space_visibility;
             blackhole_pass.dispatch(cmd, active_scene.camera, diag_img.view,
                                     bb_lut_img.view, bb_sampler, linear_img.view, bhp);
             profilers[frame_idx].endPass(cmd, p_bh);
@@ -1645,8 +1621,8 @@ int runInteractiveApp(const InteractiveOptions& opts) {
             cp.scan_wave       = elite.scan_wave;
             cp.fuel_scoop      = elite.fuel_scoop;
             cp.enable_cockpit  = true;
-            cp.enable_dust     = (ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace);
-            cp.uncoupled_drift = ctrl.uncoupled_drift;
+            cp.enable_dust     = spaceDust;
+            cp.uncoupled_drift = !ctrl.surface_speed_assist;
 
             cockpit_pass.dispatch(cmd, linear_img.view,
                                   post_hdr.exposureBuffer(), post_hdr.exposureBufferSize(), cp);
@@ -1737,6 +1713,12 @@ int runInteractiveApp(const InteractiveOptions& opts) {
             cur_w = swapchain.info().extent.width;
             cur_h = swapchain.info().extent.height;
             recreateTargets(cur_w, cur_h);
+        }
+
+        if (opts.smoke_frames && total_frames + 1 == opts.smoke_frames) {
+            std::fprintf(stdout, "[flight] Throttle=%.2f | Speed=%.3f km/s | Space sky=%.3f | Catalog=%s | Canopy dust=%s\n",
+                         rt_in, cur_rs.beta * (physics::kSpeedOfLight / 1000), pc.space_visibility,
+                         use_stars ? "on" : "off", spaceDust && ctrl.enable_cockpit_hud ? "on" : "off");
         }
 
         // Trigger automatic capture on last smoke frame if RELSIM_SMOKE_CAPTURE=1

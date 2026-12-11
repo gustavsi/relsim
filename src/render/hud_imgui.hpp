@@ -90,7 +90,7 @@ struct HudControlState {
     bool                   enable_cockpit_hud    = true;
     bool                   show_scientific_hud   = false; // Clean full-screen spaceship bridge by default! (Tab/Start opens menu)
     bool                   enable_spatial_flight = true;
-    bool                   uncoupled_drift       = false; // True = Pure Einstein Inertial Drift (Expanse flip-and-burn)
+    bool                   surface_speed_assist  = true;
     float                  thrust_sensitivity    = 1.25f; // Proper thrust acceleration responsiveness for RT/LT
     float                  stick_sensitivity     = 2.10f; // rad/s ship steer & head look rate
     bool                   invert_pitch          = false;

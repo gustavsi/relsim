@@ -310,7 +310,8 @@ float3 shadeAtmosphere(float3 base, AnalyticSphere s, float3 ro, float3 rd,
     float along = dot(c, rd);
     float3 perp = c - along * rd;
     float d2 = dot(perp, perp);
-    float height = s.radius * 0.014;
+    // Optical density is concentrated in the lower shell; the exosphere can extend much farther.
+    float height = min(s.atmosphere_km, s.radius * 0.014);
     float outer = s.radius + height;
     float disc = outer * outer - d2;
     if (disc <= 0.0) return base;
@@ -345,6 +346,8 @@ float3 shadeAtmosphere(float3 base, AnalyticSphere s, float3 ro, float3 rd,
     float3 n = normalize((t - along) * rd - perp);
     float3 seed = terrainOffset(s.surface_seed);
     float cloud = cloudCover(n, seed, time);
+    float high_cloud = smoothstep(0.49, 0.68, fbm3(n * 14.0 + seed.zxy + float3(time * 0.0007, 2.0, -time * 0.0004)));
+    cloud = saturate(cloud * 0.78 + high_cloud * 0.30);
     if (length(c) < 1.03 * s.radius) {
         float3 weather = n * (s.radius*0.11) + seed + float3(time*0.002,0,0);
         float moisture = fbm3(weather) + 0.24*fbm3(weather*3.7 + seed);
@@ -562,12 +565,14 @@ public TraceSampleResult traceRelativisticSample(double2 pixel_pos,
                         float  mu_view = max(-dot(n_hit, rd_eval), 0.001);
                         float3 offset = terrainOffset(s.surface_seed);
                         float continent = continentField(n_hit.x,n_hit.y,n_hit.z,float(s.surface_seed & 1023u)*0.0371);
-                        float elev = 0.48 + 0.36 * (continent - 0.04) + 0.036 * (fbm3(n_hit*38.0+offset)-0.44);
+                        float macro_relief = reliefFraction(n_hit.x, n_hit.y, n_hit.z,
+                                                              float(s.surface_seed & 1023u)*0.0371, 0.04);
+                        float elev = saturate(0.24 + 0.72 * (continent - 0.04) + 0.23 * macro_relief);
                         float detail = fbm3(n_hit * 13.0 + offset.zyx);
                         float footprint = max(t_world * pixel_angle / s.radius, 1e-8);
                         float close = 1.0 - smoothstep(0.0004, 0.005, footprint);
                         float ridge = 1.0 - abs(2.0 * detail - 1.0);
-                        float fine = 0.5;
+                        float fine = fbm3(n_hit * 32.0 + offset);
                         if (close > 0.01)
                             fine = noise3D(n_hit * 780.0 + offset);
                         elev += close * 0.045 * (fine - 0.5);
@@ -579,8 +584,17 @@ public TraceSampleResult traceRelativisticSample(double2 pixel_pos,
                             float ice = smoothstep(0.76, 0.91, abs(n_hit.y) + 0.12 * detail);
                             float shallows = smoothstep(0.41, 0.49, elev);
                             float3 water = lerp(float3(0.011,0.041,0.15), float3(0.035,0.33,0.35), shallows);
-                            float wetness = smoothstep(0.29, 0.68, detail + 0.10 * (1.0-abs(n_hit.y)));
+                            float latitude = abs(n_hit.y);
+                            float climate = saturate(0.58 + 0.22 * sin(n_hit.x * 8.0 + n_hit.z * 5.0 + offset.x)
+                                                     + 0.18 * fbm3(n_hit * 4.7 + offset.yzx));
+                            float wetness = smoothstep(0.29, 0.68, detail + 0.10 * (1.0-latitude));
+                            float tropical = smoothstep(0.05, 0.42, 1.0 - latitude) * (1.0 - climate * 0.48);
+                            float desert = smoothstep(0.55, 0.86, climate) * smoothstep(0.04, 0.45, 1.0 - latitude);
+                            float tundra = smoothstep(0.58, 0.91, latitude);
                             float3 grass = lerp(float3(0.30,0.25,0.095), float3(0.043,0.19,0.055), wetness);
+                            grass = lerp(grass, float3(0.035,0.27,0.11), tropical * 0.72);
+                            grass = lerp(grass, float3(0.56,0.34,0.12), desert * 0.78);
+                            grass = lerp(grass, float3(0.47,0.51,0.42), tundra * 0.82);
                             grass *= 0.65 + 0.7 * fine;
                             if (footprint < 0.00012) {
                                 float clumps = fbm3(n_hit * (s.radius*1.6) + offset);
@@ -589,6 +603,11 @@ public TraceSampleResult traceRelativisticSample(double2 pixel_pos,
                             float3 shore = lerp(float3(0.57,0.47,0.27),grass,smoothstep(0.49,0.53,elev));
                             float peaks = smoothstep(0.60,0.79,elev + ridge*0.045);
                             float3 land = lerp(shore,float3(0.32,0.29,0.25)*(0.5+ridge),peaks);
+                            float mountain = smoothstep(0.56, 0.86, macro_relief + ridge * 0.08);
+                            land = lerp(land, float3(0.21,0.24,0.20) * (0.72 + 0.42 * ridge), mountain * 0.72);
+                            land = lerp(land, grass, smoothstep(0.50, 0.57, elev));
+                            float snow = smoothstep(0.68, 0.92, latitude + elev * 0.18);
+                            land = lerp(land, float3(0.84,0.87,0.88), snow * smoothstep(0.50, 0.76, elev));
                             surf_rgb = lerp(lerp(land,water,ocean_mask),float3(0.78,0.85,0.91),ice);
                             ocean_mask *= 1.0 - ice;
                             float deck = cloudCover(n_hit, offset, pc.visual_time_s);
@@ -637,6 +656,13 @@ public TraceSampleResult traceRelativisticSample(double2 pixel_pos,
                         float3 lit_rgb  = (surf_rgb * (1.0 - 0.35 * clouds) * (day_term * 1.15 + 0.008)
                                          + float3(1.0, 0.96, 0.90) * glint * 0.95)
                                          + float3(0.78, 0.82, 0.88) * (clouds * (day_term * 0.92 + 0.006));
+                        if (s.atmosphere_km > 0.0) {
+                            float horizon_haze = 1.0 - exp(-t_world / max(18.0, s.atmosphere_km * 0.42));
+                            float3 haze_rgb = s.material_id == 201u
+                                ? float3(0.23, 0.52, 0.82)
+                                : float3(0.64, 0.40, 0.24);
+                            lit_rgb = lerp(lit_rgb, haze_rgb * (0.55 + 0.45 * day_term), horizon_haze * 0.24);
+                        }
 
                         // Twinkling golden night-side city lights on inhabited ocean worlds
                         if ((s.surface_seed & 0x80000000u) != 0u && mu_sun < 0.04) {
@@ -790,7 +816,7 @@ public TraceSampleResult traceRelativisticSample(double2 pixel_pos,
     }
 
     // 4. Sky background: pure CMB monopole (scene_mode==1, Gate 4) or Planck octahedral CMB + GNILC dust (scene_mode==0)
-    if (hit_id == 0.0) {
+    if (hit_id == 0.0 && pc.space_visibility > 0.0) {
         float D_spec = use_doppler ? D_obs : 1.0;
         if (pc.scene_mode == 1u) {
             float t_cmb_app = pc.cmb_temp_k * D_spec;
@@ -816,6 +842,7 @@ public TraceSampleResult traceRelativisticSample(double2 pixel_pos,
         }
     }
 
+    if (hit_id == 0.0) rad_xyz *= pc.space_visibility;
     if ((pc.flags & kRelFlagRichVisuals) != 0u && pc.atmosphere_index < pc.sphere_count) {
         float d2 = D_obs * D_obs;
         rad_xyz = shadeAtmosphere(rad_xyz, pc.spheres[pc.atmosphere_index], ro, rd, t_best,
@@ -862,7 +889,7 @@ public TraceSampleResult traceRelativisticSample(double2 pixel_pos,
                 float D_spec     = use_doppler ? D_obs : 1.0;
                 BlackbodyXYZ bb  = sampleBlackbodyLUT(blackbody_lut, st.teff_k * D_spec);
                 float omega_star = 3.14159265358979323846 * st.angular_radius_rad * st.angular_radius_rad;
-                rad_xyz += bb.xyz * (omega_star * inv_omega_px);
+                rad_xyz += bb.xyz * (omega_star * inv_omega_px * pc.space_visibility);
                 hit_id   = float(2000u + i);
             }
         }

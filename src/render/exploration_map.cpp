@@ -123,7 +123,7 @@ int plot(const std::vector<ChartPoint>& points, int level, glm::dvec3 center, do
     return -1;
 }
 
-void drawFlightStrip(const Atlas& atlas, const Position& ship, Navigation& nav) {
+void drawFlightStrip(const Atlas& atlas, const Position& ship, Navigation& nav, float spaceVisibility) {
     const auto& sys = atlas.systems[ship.system];
     ImGui::SetNextWindowPos({14, ImGui::GetIO().DisplaySize.y - 14}, ImGuiCond_Always, {0, 1});
     ImGui::SetNextWindowBgAlpha(0.84f);
@@ -139,7 +139,7 @@ void drawFlightStrip(const Atlas& atlas, const Position& ship, Navigation& nav) 
         const auto display = ImGui::GetIO().DisplaySize;
         ImVec2 center(display.x * 0.5f, display.y * 0.5f);
         auto* dl = ImGui::GetBackgroundDrawList();
-        for (int i = 0; i < 80; ++i) {
+        for (int i = 0; spaceVisibility > 0 && i < 80; ++i) {
             const float angle = i * 2.399963f;
             float phase = std::fmod(i * 0.618034f + float(std::fmod(route.elapsed * 0.85, 1.0)), 1.f);
             float r = display.y * (0.1f + phase * phase);
@@ -147,7 +147,7 @@ void drawFlightStrip(const Atlas& atlas, const Position& ship, Navigation& nav) 
             const ImVec2 d(std::cos(angle), std::sin(angle));
             dl->AddLine({center.x + d.x * r, center.y + d.y * r},
                         {center.x + d.x * (r + length), center.y + d.y * (r + length)},
-                        IM_COL32(145, 205, 248, int(170 * t * phase)), 1.2f);
+                        IM_COL32(145, 205, 248, int(170 * t * phase * spaceVisibility)), 1.2f);
         }
         ImGui::Text("%s  /  %s", route.duration > 0 ? "WARP" : "CHARGING", atlas.at(route.target).name.c_str());
         if (route.duration > 0) {
@@ -224,10 +224,10 @@ void ExplorationMap::input(MapInput key, const explore::Atlas& atlas, explore::N
 }
 
 void ExplorationMap::draw(const explore::Atlas& atlas, const explore::Position& ship,
-                          explore::Navigation& nav) {
+                          explore::Navigation& nav, float spaceVisibility) {
     using namespace explore;
     if (!nav.mapOpen) {
-        drawFlightStrip(atlas, ship, nav);
+        drawFlightStrip(atlas, ship, nav, spaceVisibility);
         return;
     }
     const auto display = ImGui::GetIO().DisplaySize;
@@ -297,9 +297,13 @@ void ExplorationMap::draw(const explore::Atlas& atlas, const explore::Position& 
         }
         center /= double(points.size());
     } else if (level_ == 1) {
+        // Plot a readable deterministic sample while retaining the selected and
+        // current systems. The full catalog remains navigable with the D-pad.
         for (int i = 0; i < int(atlas.systems.size()); ++i) {
             const auto& s = atlas.systems[i];
-            if (s.galaxy == galaxy_) points.push_back({i, s.name, s.pc, i == ship.system, i == system_, false});
+            if (s.galaxy != galaxy_) continue;
+            const bool keep = i == ship.system || i == system_ || (i % 32 == 0);
+            if (keep) points.push_back({i, s.name, s.pc, i == ship.system, i == system_, false});
         }
     } else {
         center = sys.bodies[sys.primary].km;
@@ -327,6 +331,10 @@ void ExplorationMap::draw(const explore::Atlas& atlas, const explore::Position& 
     ImGui::BeginChild("Destinations", {0, height});
     const char* headings[] = {"GALAXIES", "STAR SYSTEMS", "SYSTEM OBJECTS"};
     ImGui::TextColored({0.50f, 0.79f, 0.82f, 1}, "%s", headings[level_]);
+    if (level_ == 1) {
+        ImGui::TextDisabled("%d deterministic systems in this galaxy", generatedSystemsPerGalaxy);
+        ImGui::TextDisabled("Coordinates and planets are seeded from their system address");
+    }
     for (const auto& p : points) {
         if (p.index < 0) continue;
         if (ImGui::Selectable(p.name.c_str(), p.selected)) picked = p.index;

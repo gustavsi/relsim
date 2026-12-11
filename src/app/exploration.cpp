@@ -1,5 +1,6 @@
 #include "app/exploration.hpp"
 
+#include <cstdio>
 #include <numbers>
 
 namespace relsim::explore {
@@ -29,6 +30,21 @@ struct Random {
     }
 };
 
+std::string proceduralSystemName(int galaxy, int index) {
+    static constexpr const char* prefixes[] = {
+        "Astra", "Boreal", "Cinder", "Dawn", "Ember", "Fallow", "Gale", "Haven",
+        "Iris", "Jade", "Kite", "Lumen", "Morrow", "Nacre", "Orchid", "Pale",
+    };
+    static constexpr const char* suffixes[] = {
+        "Reach", "Drift", "Crown", "Vale", "Tide", "Spur", "Basin", "Arc",
+        "Hollow", "Shelf", "Lantern", "Pass", "Field", "Rift", "March", "Expanse",
+    };
+    const uint32_t key = uint32_t(index) * 0x9e3779b9u ^ uint32_t(galaxy + 1) * 0x85ebca6bu;
+    char code[8];
+    std::snprintf(code, sizeof(code), "%04X", key & 0xffffu);
+    return std::string(prefixes[(key >> 4) & 15u]) + " " + suffixes[(key >> 12) & 15u] + " " + code;
+}
+
 constexpr double tau = 2 * std::numbers::pi;
 Body onOrbit(std::string name, Kind kind, double radius, double au, Random& rng) {
     const double phase = rng.unit() * tau;
@@ -42,9 +58,9 @@ System home() {
     return {"Helios",
             0,
             {0, 0, 0},
-            {{"Terra Nova", Kind::Ocean, {-9400, -3200, -19500}, 6371, 128, 0, true},
+            {{"Terra Nova", Kind::Ocean, {-9400, -3200, -19500}, 6371, 128, 0, true, terraNovaAtmosphereKm},
              {"Luna", Kind::Rock, {125000, 36000, -362000}, 1737, 17},
-             {"Ares IV", Kind::Desert, {26e6, -8.5e6, -73e6}, 3390, 801},
+             {"Ares IV", Kind::Desert, {26e6, -8.5e6, -73e6}, 3390, 801, 0, false, aresAtmosphereKm},
              {"Helios Prime", Kind::Star, {-56e6, 28e6, -135.9e6}, 696340, 13, 5778},
              {"Rigel Beacon", Kind::Star, {950e6, -320e6, -2500e6}, 54e6, 27, 12500},
              {"Jump Gate", Kind::Gate, {0, 0, -2.4}, 0.85, 0},
@@ -79,7 +95,7 @@ System generateSystem(int galaxy, int index, std::string name) {
     Random rng{uint32_t(1727 + galaxy * 4219 + index * 1237)};
     double phase = rng.unit() * tau;
     // Include both nearby neighborhoods and destinations across the galactic disk.
-    double reach = index < 6 ? 3.0 + rng.unit() * 45.0 : 800.0 + rng.unit() * 13000.0;
+    double reach = index < 6 ? 3.0 + rng.unit() * 45.0 : 50.0 + rng.unit() * 50000.0;
     glm::dvec3 pc = reach * glm::dvec3(std::cos(phase), (rng.unit() - 0.5) * 0.07, std::sin(phase));
     System s{std::move(name), galaxy, pc, {}, 0};
     double mass = 0.48 + rng.unit() * 1.12;
@@ -146,6 +162,22 @@ bool hasSurface(Kind k) {
     return k == Kind::Ocean || k == Kind::Desert || k == Kind::Rock || k == Kind::Ice;
 }
 
+double atmosphereHeightKm(const Body& body) {
+    if (body.atmosphereOverrideKm > 0) return body.atmosphereOverrideKm;
+    switch (body.kind) {
+    case Kind::Ocean: case Kind::Desert: case Kind::Cloud:
+    case Kind::Gas: case Kind::RingedGas: case Kind::IceGiant:
+        return body.radius * 0.014;
+    default:
+        return 0;
+    }
+}
+
+float starfieldVisibility(double altitudeKm, double atmosphereKm) {
+    if (atmosphereKm <= 0) return 1.0f;
+    return float(glm::smoothstep(atmosphereKm, atmosphereKm * 1.20, altitudeKm));
+}
+
 double surfaceRadius(const Body& b, glm::dvec3 n) {
     if (!hasSurface(b.kind)) return b.radius;
     float phase = float(b.seed & 1023u) * 0.0371f;
@@ -164,9 +196,14 @@ Atlas::Atlas() {
          "Caldera"},
         {"Ilyra", "Halcyon", "Brume", "Vesper", "Nacre", "Vireo", "Talus", "Lumen", "Opaline", "Aster"},
         {"Cyrene", "Lys", "Rill", "Umber", "Iskra", "Cirrus", "Hesper", "Orison", "Thalassa", "Caelum"}};
+    // Keep the original guided route indices stable, then append the large
+    // deterministic catalog behind them for existing save files and tests.
     for (int g = 0; g < 3; ++g)
         for (int i = 0; i < 10; ++i)
             systems.push_back(generateSystem(g, i, names[g][i]));
+    for (int g = 0; g < 3; ++g)
+        for (int i = 10; i < generatedSystemsPerGalaxy; ++i)
+            systems.push_back(generateSystem(g, i, proceduralSystemName(g, i)));
 }
 
 bool Atlas::contains(Address a) const {
@@ -187,7 +224,7 @@ glm::dvec3 Atlas::displacementKm(const Position& from, Address to) const {
 std::vector<physics::StarGPU> Atlas::starField(int galaxy,
                                                const std::vector<physics::StarGPU>& background) const {
     std::vector<physics::StarGPU> field;
-    field.reserve(background.size() + systems.size() * 1024);
+    field.reserve(background.size() + systems.size() + 64 * 1024);
     Random rng{uint32_t(1951 + galaxy)};
     double angle = 2.36 * galaxy;
     for (auto star : background) {
@@ -198,6 +235,7 @@ std::vector<physics::StarGPU> Atlas::starField(int galaxy,
         star.pos_pc[2] = float(x * std::sin(angle) + z * std::cos(angle));
         field.push_back(star);
     }
+    int distant_systems = 0;
     for (const auto& s : systems) {
         if (s.galaxy != galaxy) continue;
         for (const auto& b : s.bodies) {
@@ -212,7 +250,7 @@ std::vector<physics::StarGPU> Atlas::starField(int galaxy,
             star.flags_extinction = 1u << 11; // Locally resolved as an analytic photosphere.
             field.push_back(star);
         }
-        if (glm::length(s.pc) < 500 || background.empty()) continue;
+        if (glm::length(s.pc) < 500 || background.empty() || distant_systems++ >= 64) continue;
         // Populate distant neighborhoods in their own part of the galactic disk.
         for (int i = 0; i < 1024; ++i) {
             auto star = background[rng.next() % background.size()];
@@ -357,7 +395,7 @@ void Navigation::toggleLanding(const Atlas& atlas, const Position& ship) {
             return;
         }
         landing = {Gear::Descending, {ship.system, i}, up, std::max(0.0, altitude), 0,
-                   std::clamp(4.0 + altitude * 1.4, 4.0, 24.0)};
+                   std::clamp(2.8 + altitude * 0.38, 2.8, 8.5)};
         notify("Gear down / powered descent");
         return;
     }
