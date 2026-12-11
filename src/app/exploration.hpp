@@ -16,7 +16,7 @@ inline constexpr double chargeSeconds = 3.0;
 // The atlas keeps the first ten named systems per galaxy for guided routes and
 // streams thousands of additional deterministic systems from the same seed.
 // Their coordinates and planetary families are reproducible between launches.
-inline constexpr int generatedSystemsPerGalaxy = 4096;
+inline constexpr int generatedSystemsPerGalaxy = 16384;
 
 enum class Kind { Ocean, Rock, Desert, Ice, Gas, RingedGas, IceGiant, Cloud, Star, Gate, BlackHole, Nebula, Station };
 const char* description(Kind kind);

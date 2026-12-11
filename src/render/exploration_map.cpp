@@ -297,9 +297,13 @@ void ExplorationMap::draw(const explore::Atlas& atlas, const explore::Position& 
         }
         center /= double(points.size());
     } else if (level_ == 1) {
+        // Plot a readable deterministic sample while retaining the selected and
+        // current systems. The full catalog remains navigable with the D-pad.
         for (int i = 0; i < int(atlas.systems.size()); ++i) {
             const auto& s = atlas.systems[i];
-            if (s.galaxy == galaxy_) points.push_back({i, s.name, s.pc, i == ship.system, i == system_, false});
+            if (s.galaxy != galaxy_) continue;
+            const bool keep = i == ship.system || i == system_ || (i % 32 == 0);
+            if (keep) points.push_back({i, s.name, s.pc, i == ship.system, i == system_, false});
         }
     } else {
         center = sys.bodies[sys.primary].km;
