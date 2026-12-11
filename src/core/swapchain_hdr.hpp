@@ -39,7 +39,7 @@ public:
               uint32_t width,
               uint32_t height,
               HdrForceMode force_mode = HdrForceMode::Auto,
-              bool vsync = false);
+              bool vsync = true);
 
     bool recreate(uint32_t width, uint32_t height);
     void shutdown();
@@ -58,7 +58,7 @@ private:
 
     const VulkanContext*     ctx_        = nullptr;
     HdrForceMode             force_mode_ = HdrForceMode::Auto;
-    bool                     vsync_      = false;
+    bool                     vsync_      = true;
     VkSwapchainKHR           swapchain_  = VK_NULL_HANDLE;
     SwapchainHdrInfo         info_{};
     std::vector<VkImage>     images_;

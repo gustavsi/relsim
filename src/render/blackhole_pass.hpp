@@ -24,8 +24,12 @@ struct BlackHoleRenderParams {
     glm::dvec3 sun1_world_km{950.0e6, -320.0e6, -2500.0e6}; // Rigel Beacon (~18 AU away)
     double     sun1_rad_km  = 54.0e6;                       // Exact Blue Supergiant radius (~78 R_sun!)
     float      sun1_temp    = 12500.0f;
-    float      time_s       = 0.0f;
-    float      mw_gain      = 0.13f;                        // Milky Way Galactic Core brightness
+    float      time_s        = 0.0f;
+    float      mw_gain       = 0.13f;                       // Milky Way Galactic Core brightness
+    glm::vec3  atmo_up{0.0f, 1.0f, 0.0f};                   // Local planet zenith when inside atmosphere
+    float      atmo_density  = 0.0f;                        // 0 = space, 1 = surface sea-level sky
+    glm::vec3  atmo_tint{0.14f, 0.44f, 1.05f};              // Rayleigh scattering hue
+    float      atmo_sun_elev = 0.6f;                        // Solar elevation (-1..+1)
 };
 
 // Wave32 General-Relativistic Schwarzschild Black Hole + Milky Way Core + Solar Coronas Pass

@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include <volk.h>
 
@@ -11,6 +12,8 @@
 namespace relsim::core {
 class VulkanContext;
 }
+
+namespace relsim::explore { struct Atlas; }
 
 namespace relsim::render {
 
@@ -30,7 +33,9 @@ public:
               const std::string& splat_spv_path,
               const std::string& catalog_bin_path,
               uint32_t max_width = 3840,
-              uint32_t max_height = 2160);
+              uint32_t max_height = 2160,
+              const explore::Atlas* atlas = nullptr);
+    void selectGalaxy(size_t index);
     void shutdown();
 
     void dispatch(VkCommandBuffer cmd,
@@ -51,7 +56,10 @@ private:
     static constexpr uint32_t kMaxPromotedStars = 256;
 
     const core::VulkanContext* ctx_ = nullptr;
-    uint32_t                   catalog_count_ = 0;
+    struct CatalogRange { uint32_t first, count; };
+    std::vector<CatalogRange>     catalogs_;
+    VkDeviceSize                  catalog_offset_ = 0;
+    uint32_t                      catalog_count_ = 0;
     uint32_t                   max_tiles_     = 0;
 
     VkDescriptorSetLayout cull_set_layout_   = VK_NULL_HANDLE;

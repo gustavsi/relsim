@@ -8,14 +8,17 @@ struct SDL_AudioStream;
 namespace relsim::app {
 
 struct SpaceshipAudioParams {
-    float throttle_rt = 0.0f; // 0..1 forward main drive thrust
-    float brake_lt    = 0.0f; // 0..1 retro-thruster brake
-    float rcs_mag     = 0.0f; // 0..1 attitude maneuvering intensity
-    float rcs_pan     = 0.0f; // -1 (left) .. +1 (right) stereo RCS pan
-    float beta        = 0.0f; // 0..1 fraction of c
-    float log_gamma   = 0.0f; // ln(gamma), 0..14.5
-    float master_vol  = 0.70f;
-    bool  muted       = false;
+    float throttle_rt  = 0.0f; // 0..1 forward main drive thrust
+    float brake_lt     = 0.0f; // 0..1 retro-thruster brake
+    float rcs_mag      = 0.0f; // 0..1 attitude maneuvering intensity
+    float rcs_pan      = 0.0f; // -1 (left) .. +1 (right) stereo RCS pan
+    float beta         = 0.0f; // 0..1 fraction of c
+    float log_gamma    = 0.0f; // ln(gamma), 0..14.5
+    float reentry_heat = 0.0f; // 0..1 atmospheric re-entry wind/plasma roar
+    float laser_fire   = 0.0f; // 0..1 twin pulse laser discharge
+    float fuel_scoop   = 0.0f; // 0..1 solar plasma fuel scoop hum
+    float master_vol   = 0.70f;
+    bool  muted        = false;
 };
 
 // Procedural 48 kHz stereo SDL3 spaceship bridge soundscape (zero external audio files).
@@ -50,6 +53,9 @@ private:
     std::atomic<float> tgt_rcs_pan_{0.0f};
     std::atomic<float> tgt_beta_{0.0f};
     std::atomic<float> tgt_log_gamma_{0.0f};
+    std::atomic<float> tgt_reentry_{0.0f};
+    std::atomic<float> tgt_laser_{0.0f};
+    std::atomic<float> tgt_scoop_{0.0f};
     std::atomic<float> tgt_vol_{0.70f};
     std::atomic<bool>  tgt_muted_{false};
 
@@ -64,6 +70,9 @@ private:
     float sm_rcs_pan_   = 0.0f;
     float sm_beta_      = 0.0f;
     float sm_log_gamma_ = 0.0f;
+    float sm_reentry_   = 0.0f;
+    float sm_laser_     = 0.0f;
+    float sm_scoop_     = 0.0f;
     float sm_vol_       = 0.0f;
 
     double ph_hum1_  = 0.0;
@@ -73,6 +82,9 @@ private:
     double ph_warp1_ = 0.0;
     double ph_warp2_ = 0.0;
     double ph_warp3_ = 0.0;
+    double ph_laser_ = 0.0;
+    double ph_scoop_ = 0.0;
+    float  lp_atmo_  = 0.0f;
 
     // One-pole filter states & xorshift32 noise PRNG
     uint32_t rng_state_ = 0x5EED1234u;

@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -18,11 +19,15 @@
 #include <SDL3/SDL_vulkan.h>
 #endif
 
+#include "app/elite_gameplay.hpp"
+#include "app/flight_controls.hpp"
 #include "app/spaceship_audio.hpp"
+#include "render/exploration_map.hpp"
 #include "core/ktx2_loader.hpp"
 #include "core/swapchain_hdr.hpp"
 #include "core/timestamp_profiler.hpp"
 #include "core/vk_context.hpp"
+#include "core/runtime_paths.hpp"
 #include "core/vma_allocator.hpp"
 #include "physics/relativity_fp64.hpp"
 #include "render/atmosphere_lut.hpp"
@@ -30,6 +35,7 @@
 #include "render/bvh_manager.hpp"
 #include "render/cockpit_pass.hpp"
 #include "render/hud_imgui.hpp"
+#include "render/mesh_builder.hpp"
 #include "render/nebula_vdb_pass.hpp"
 #include "render/post_hdr_pass.hpp"
 #include "render/primary_ray_pass.hpp"
@@ -105,13 +111,13 @@ double queryVramMB(const core::VulkanContext& ctx) {
 }
 
 #if RELSIM_HAS_SDL3
-float applyStickDeadzone(int16_t raw, float deadzone = 0.12f) {
+float applyStickDeadzone(int16_t raw, float deadzone = 0.085f) {
     const float v = std::clamp(static_cast<float>(raw) / 32767.0f, -1.0f, 1.0f);
     const float a = std::abs(v);
     if (a <= deadzone) return 0.0f;
     const float norm = (a - deadzone) / (1.0f - deadzone);
     // Smooth quadratic-blended curve for crisp micro-adjustments + fast full deflection
-    const float shaped = norm * (0.4f + 0.6f * norm);
+    const float shaped = norm * (0.65f + 0.35f * norm);
     return (v >= 0.0f) ? shaped : -shaped;
 }
 
@@ -164,16 +170,120 @@ physics::AnalyticSphere makeStarSphere(const glm::dvec3& center, double radius,
     return sph;
 }
 
+std::vector<physics::AnalyticSphere> systemSpheres(const explore::System& system) {
+    using explore::Kind;
+    std::vector<physics::AnalyticSphere> spheres;
+    const auto& sun = system.bodies[system.primary];
+    for (const auto& body : system.bodies) {
+        if (body.kind == Kind::Star) {
+            spheres.push_back(makeStarSphere(body.km, body.radius, body.temperature, 0.7f));
+            continue;
+        }
+        uint32_t material = 0;
+        switch (body.kind) {
+        case Kind::Ocean: material = 201; break;
+        case Kind::Rock: material = 100; break;
+        case Kind::Desert: material = 102; break;
+        case Kind::Ice: material = 103; break;
+        case Kind::Gas: material = 204; break;
+        case Kind::RingedGas: material = 207; break;
+        case Kind::IceGiant: material = 205; break;
+        case Kind::Cloud: material = 206; break;
+        default: continue; // The gate, nebula and black hole have dedicated passes.
+        }
+        auto sphere = makeWorldSphere(body.km, body.radius, glm::vec3(1), material);
+        const auto light = glm::normalize(sun.km - body.km);
+        for (int axis = 0; axis < 3; ++axis) sphere.light_dir[axis] = float(light[axis]);
+        sphere.surface_seed = (body.seed & 0x00ffffffu) | (body.settled ? 0x80000000u : 0u);
+        spheres.push_back(sphere);
+    }
+    return spheres;
+}
+
+// A cube-face grid keeps nearby rocks and vegetation anchored as the ship moves.
+constexpr int sceneryRadius = 3;
+constexpr int sceneryCapacity = 4 * (2 * sceneryRadius + 1) * (2 * sceneryRadius + 1);
+void appendSurfaceScenery(std::vector<physics::AnalyticSphere>& spheres, const explore::System& system,
+                          const glm::dvec3& eye) {
+    for (const auto& body : system.bodies) {
+        if (!explore::hasSurface(body.kind)) continue;
+        const auto local = eye - body.km;
+        const double distance = glm::length(local);
+        if (distance < 1 || distance > body.radius + 10) continue;
+        const auto radial = local / distance;
+        if (distance - explore::surfaceRadius(body, radial) > 0.35) continue;
+        const auto a = glm::abs(radial);
+        const int face = a.x >= a.y && a.x >= a.z ? 0 : (a.y >= a.z ? 1 : 2);
+        const int x = (face + 1) % 3, y = (face + 2) % 3;
+        const double cells = body.radius / 0.036; // About 36 m between samples at a face center.
+        const int ix = int(std::floor(radial[x] / a[face] * cells));
+        const int iy = int(std::floor(radial[y] / a[face] * cells));
+        const auto light = glm::normalize(system.bodies[system.primary].km - body.km);
+        for (int j = iy - sceneryRadius; j <= iy + sceneryRadius; ++j) {
+            for (int i = ix - sceneryRadius; i <= ix + sceneryRadius; ++i) {
+                uint32_t seed = body.seed ^ (uint32_t(i) * 0x9e3779b9u) ^ (uint32_t(j) * 0x85ebca6bu)
+                                ^ (uint32_t(face + (radial[face] < 0 ? 3 : 0)) * 0xc2b2ae35u);
+                auto random = [&]() {
+                    seed ^= seed >> 16; seed *= 0x7feb352du; seed ^= seed >> 15; seed *= 0x846ca68bu;
+                    return double(seed ^ (seed >> 16)) / 4294967296.0;
+                };
+                glm::dvec3 dir(0);
+                dir[face] = std::copysign(1.0, radial[face]);
+                dir[x] = (i + 0.15 + random() * 0.7) / cells;
+                dir[y] = (j + 0.15 + random() * 0.7) / cells;
+                dir = glm::normalize(dir);
+                const double surface = explore::surfaceRadius(body, dir);
+                if (body.kind == explore::Kind::Ocean && surface <= body.radius + 0.001) continue;
+                const auto ground = body.km + surface * dir;
+                const double size = 0.55 + random();
+                auto prop = [&](uint32_t mat, double height, double radius, glm::dvec3 branch = {}) {
+                    auto sp = makeWorldSphere(ground + (dir * height + branch) * size,
+                                              radius * size, glm::vec3(dir), mat);
+                    sp.surface_seed = seed;
+                    for (int axis = 0; axis < 3; ++axis) sp.light_dir[axis] = float(light[axis]);
+                    spheres.push_back(sp);
+                };
+                bool woodland = body.kind == explore::Kind::Ocean && std::abs(dir.y) < 0.88 && random() < 0.68;
+                if (woodland) {
+                    auto east = glm::normalize(glm::cross(dir, glm::dvec3(0,1,0)));
+                    auto north = glm::cross(dir,east);
+                    double azimuth = random() * 6.283185307;
+                    auto limb = east*std::cos(azimuth) + north*std::sin(azimuth);
+                    prop(32, 0.0020, 0.00050);
+                    prop(33, 0.0056, 0.0020);
+                    prop(33, 0.0041, 0.00165, limb*0.00145);
+                    prop(33, 0.0044, 0.00178, -limb*0.00117 + north*0.0006);
+                } else {
+                    prop(31, 0.00045, 0.0018);  // Weathered outcrop
+                }
+            }
+        }
+        return;
+    }
+}
+
+struct InteractiveBlasSet {
+    uint32_t cube_idx       = 0;
+    uint32_t starship_idx   = 0;
+    uint32_t coriolis_idx   = 0;
+    uint32_t jump_gate_idx  = 0;
+    uint32_t asteroid0_idx  = 0;
+    uint32_t asteroid1_idx  = 0;
+};
+
+inline uint32_t packMeshCustomId(uint32_t blas_idx, uint32_t kind, uint32_t seq) {
+    return ((blas_idx & 0xFu) << 12u) | ((kind & 0xFu) << 8u) | (seq & 0xFFu);
+}
+
 // Real 1:1 Astrophysical Scale Star System (1 scene unit = 1 real kilometer, FP64 floating origin!)
-// - Orbital Jump Gate : 850 m radius at 1.8 km ahead
-// - Terra Nova (Earth): R = 6,371 km at ~21,880 km (high orbit!)
-// - Luna (Moon)       : R = 1,737 km at 384,650 km (real Earth-Moon distance!)
-// - Ares IV (Mars)    : R = 3,390 km at 0.52 AU (78,000,000 km!)
-// - Helios Prime (Sun): R = 696,340 km (109x Earth!) at EXACTLY 1.000 AU (149,597,871 km!)
-// - Gargantua (Sgr A*): R_s = 12,000,000 km (1,883x Earth, 17.2x Sun!) at 4.21 AU (630,000,000 km!)
-// - Rigel Beacon      : R = 54,000,000 km (78x Sun!) at 18.0 AU (2.7 billion km!)
-// - Orion Nebula      : 5.0 AU x 3.2 AU x 4.5 AU cloud at 12.0 AU!
-verify::SceneSetup buildInteractiveSpaceshipScene(uint32_t width, uint32_t height, uint32_t cube_blas_idx) {
+// - Sculpted Beveled Jump Gate Super-Ring (850 m radius at 2.4 km)
+// - Elite-style Beveled Coriolis Mega-Station (1.3 km across at 6.6 km)
+// - 3D Delta-Wedge Patrol Starships (static wingmen + relativistic 0.6c flyby ships)
+// - Craggy 3D Orbital Asteroid Field (14 rocky asteroids)
+// - Terra Nova (6,371 km Earth w/ enterable atmosphere), Luna (384,650 km), Ares IV (0.52 AU),
+//   Helios Prime (696,340 km Sun @ 1.00 AU), Gargantua (12,000,000 km R_s @ 4.21 AU), Orion Nebula (12 AU)
+verify::SceneSetup buildInteractiveSpaceshipScene(uint32_t width, uint32_t height,
+                                                  const InteractiveBlasSet& blas) {
     verify::SceneSetup s{};
     s.camera.width        = width;
     s.camera.height       = height;
@@ -186,54 +296,84 @@ verify::SceneSetup buildInteractiveSpaceshipScene(uint32_t width, uint32_t heigh
     s.enable_star_cat     = true;
     s.star_gain_scale     = 9.5f;
     s.enable_nebula       = true;
-    // 5.0 AU x 3.2 AU x 4.5 AU real interstellar emission cloud at 12.0 AU
     s.nebula_box_min      = {-375.0e6f, -240.0e6f, -2140.0e6f};
     s.nebula_box_max      = { 375.0e6f,  240.0e6f, -1465.0e6f};
-    s.nebula_gain         = 5.6e-10f; // Scale-invariant optical depth over 675,000,000 km path!
+    s.nebula_gain         = 5.6e-10f;
 
-    uint32_t cid = 0;
-    // 1. Real-scale Orbital Jump Gate right outside your spaceship (1.8 km ahead, 850 m ring radius!)
-    constexpr int kRingSegs = 12;
-    for (int i = 0; i < kRingSegs; ++i) {
-        const float ang = static_cast<float>(i) * (6.2831853f / static_cast<float>(kRingSegs));
-        glm::mat4 m(1.0f);
-        m = glm::translate(m, glm::vec3(std::cos(ang) * 0.85f, std::sin(ang) * 0.85f, -1.8f));
-        m = glm::rotate(m, ang, glm::vec3(0.0f, 0.0f, 1.0f));
-        m = glm::scale(m, glm::vec3(0.075f, 0.21f, 0.13f));
-        s.instances.push_back({m, cid++, cube_blas_idx});
+    uint32_t seq = 0;
+
+    // 1. Sculpted Continuous 24-Segment Beveled Titanium Jump Gate Super-Ring (2.4 km ahead, 850 m radius)
+    {
+        glm::mat4 mg = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, -2.4f));
+        mg = glm::scale(mg, glm::vec3(0.85f));
+        s.instances.push_back({mg, packMeshCustomId(blas.jump_gate_idx, 0u, seq++), blas.jump_gate_idx});
     }
 
-    // 2. Orbital Approach Beacon Buoys stretching 24 km out from the Jump Gate
-    for (int step = 1; step <= 6; ++step) {
-        const float z = -2.6f - static_cast<float>(step) * 3.6f;
-        const float spread = 1.4f + 0.25f * static_cast<float>(step);
-        for (int side : {-1, 1}) {
-            glm::mat4 m(1.0f);
-            m = glm::translate(m, glm::vec3(static_cast<float>(side) * spread, -0.55f, z));
-            m = glm::scale(m, glm::vec3(0.11f, 0.30f, 0.11f));
-            s.instances.push_back({m, cid++, cube_blas_idx});
-        }
+    // 2. Iconic Beveled Coriolis Mega-Station orbiting cleanly off starboard-bow (7.5 km away!)
+    {
+        glm::mat4 mc = glm::translate(glm::mat4(1.0f), glm::vec3(4.1f, 0.95f, -6.2f));
+        mc = glm::rotate(mc, -0.58f, glm::vec3(0.0f, 1.0f, 0.0f));
+        mc = glm::rotate(mc,  0.22f, glm::vec3(1.0f, 0.0f, 0.0f));
+        mc = glm::scale(mc, glm::vec3(0.68f));
+        s.instances.push_back({mc, packMeshCustomId(blas.coriolis_idx, 0u, seq++), blas.coriolis_idx});
     }
 
-    // 3. Relativistic passing orbital freighter probe (250 m hull, beta_obj = 0.6)
+    // 3. Detailed 3D Delta-Wedge Patrol Starships flanking the Jump Gate & Station
+    {
+        // Wingman 1 cruising port-side ahead of Jump Gate (showing sleek swept wings + glowing twin engines!)
+        glm::mat4 ms1 = glm::translate(glm::mat4(1.0f), glm::vec3(-0.78f, -0.22f, -2.9f));
+        ms1 = glm::rotate(ms1, 0.45f, glm::vec3(0.0f, 1.0f, 0.0f));
+        ms1 = glm::rotate(ms1, -0.18f, glm::vec3(0.0f, 0.0f, 1.0f));
+        ms1 = glm::scale(ms1, glm::vec3(0.18f));
+        s.instances.push_back({ms1, packMeshCustomId(blas.starship_idx, 1u, seq++), blas.starship_idx});
+
+        // Wingman 2 patrolling near the Coriolis Station docking bay
+        glm::mat4 ms2 = glm::translate(glm::mat4(1.0f), glm::vec3(1.65f, 0.32f, -4.3f));
+        ms2 = glm::rotate(ms2, -0.85f, glm::vec3(0.0f, 1.0f, 0.0f));
+        ms2 = glm::rotate(ms2,  0.15f, glm::vec3(1.0f, 0.0f, 0.0f));
+        ms2 = glm::scale(ms2, glm::vec3(0.16f));
+        s.instances.push_back({ms2, packMeshCustomId(blas.starship_idx, 1u, seq++), blas.starship_idx});
+    }
+
+    // 4. Craggy 3D Orbital Asteroid Field (12 displaced rocky asteroids around the Jump Gate sector)
+    const std::array<glm::vec4, 12> rocks = {{
+        {-3.4f,  1.4f, -4.8f, 0.24f},
+        {-4.6f, -1.8f, -7.2f, 0.34f},
+        { 4.8f, -1.5f, -4.5f, 0.28f},
+        { 1.2f,  2.2f, -6.4f, 0.22f},
+        {-2.1f,  2.6f, -8.5f, 0.31f},
+        { 5.6f,  2.4f, -9.2f, 0.38f},
+        {-1.8f, -2.4f, -5.2f, 0.20f},
+        { 2.5f, -2.8f, -8.8f, 0.30f},
+        {-6.2f,  0.4f, -9.5f, 0.42f},
+        { 0.4f, -3.5f, -11.0f, 0.36f},
+        { 6.8f, -0.6f, -13.5f, 0.45f},
+        {-5.0f,  3.2f, -12.8f, 0.40f},
+    }};
+    for (size_t i = 0; i < rocks.size(); ++i) {
+        const auto& rk = rocks[i];
+        const uint32_t ab = ((i & 1u) == 0u) ? blas.asteroid0_idx : blas.asteroid1_idx;
+        glm::mat4 ma = glm::translate(glm::mat4(1.0f), glm::vec3(rk.x, rk.y, rk.z));
+        ma = glm::rotate(ma, static_cast<float>(i) * 0.9f, glm::normalize(glm::vec3(0.4f, 0.8f, 0.3f)));
+        ma = glm::scale(ma, glm::vec3(rk.w));
+        s.instances.push_back({ma, packMeshCustomId(ab, 2u, seq++), ab});
+    }
+
+    // 5. Relativistic Passing Delta-Wedge Interceptor Starship (beta_obj = 0.58 streaking past the Jump Gate!)
     {
         render::MovingGroupInput mg{};
-        mg.x_obj0_world     = {1.4, 0.45, -2.8};
+        mg.x_obj0_world     = {1.4, 0.55, -3.4};
         mg.v_obj_hat        = {1.0, 0.0, 0.0};
-        mg.beta_obj         = 0.6;
+        mg.beta_obj         = 0.58;
         mg.bound_center_obj = {0.0f, 0.0f, 0.0f};
-        mg.bound_radius_obj = 0.5f;
+        mg.bound_radius_obj = 0.45f;
         mg.custom_id_base   = 0;
-        mg.instances_in_obj_frame.push_back({glm::scale(glm::mat4(1.0f), glm::vec3(0.24f, 0.08f, 0.12f)), 0, cube_blas_idx});
+        glm::mat4 ms = glm::rotate(glm::mat4(1.0f), -1.5707963f, glm::vec3(0.0f, 1.0f, 0.0f));
+        ms = glm::scale(ms, glm::vec3(0.22f));
+        mg.instances_in_obj_frame.push_back({ms, packMeshCustomId(blas.starship_idx, 1u, 1u), blas.starship_idx});
         s.moving_groups.push_back(std::move(mg));
     }
 
-    // 4. REAL 1:1 ASTROPHYSICAL PLANETS, MOON & STARS (exact radii & positions in km!)
-    s.spheres.push_back(makeWorldSphere({ -9400.0,      -3200.0,     -19500.0},     6371.0, {0.85f, 0.95f, 1.08f}, 201u)); // Terra Nova (Earth: 6,371 km)
-    s.spheres.push_back(makeWorldSphere({125000.0,      36000.0,    -362000.0},     1737.0, {0.82f, 0.78f, 0.76f}, 100u)); // Luna (Moon: 1,737 km @ 384,650 km)
-    s.spheres.push_back(makeWorldSphere({ 26.0e6,       -8.5e6,       -73.0e6},     3390.0, {1.05f, 0.72f, 0.45f}, 102u)); // Ares IV (Mars: 3,390 km @ 0.52 AU)
-    s.spheres.push_back(makeStarSphere ({-56.0e6,       28.0e6,      -135.9e6},   696340.0, 5778.0f,  0.65f));             // Helios Prime (Sun: 696,340 km @ 1.000 AU!)
-    s.spheres.push_back(makeStarSphere ({950.0e6,     -320.0e6,     -2500.0e6},   54.0e6,  12500.0f,  0.80f));             // Rigel Beacon (Blue Supergiant: 78 R_sun @ 18 AU!)
     return s;
 }
 #endif
@@ -343,8 +483,9 @@ int runInteractiveApp(const InteractiveOptions& opts) {
     }
 
     // Load offline scientific assets & initialize all compute passes
-    const std::string shader_dir = RELSIM_SHADER_DIR;
-    const std::string assets_dir = RELSIM_ASSETS_DIR;
+    const core::RuntimePaths runtime;
+    const auto& shader_dir = runtime.shaders;
+    const auto& assets_dir = runtime.assets;
 
     auto bb_lut_img   = core::loadKtx2Image2D(ctx, assets_dir + "/blackbody_lut_1024.ktx2");
     auto mat16_img    = core::loadKtx2Image2D(ctx, assets_dir + "/materials_16band.ktx2");
@@ -384,6 +525,7 @@ int runInteractiveApp(const InteractiveOptions& opts) {
     render::AtmosphereLut16  atmo_lut;
     render::PrimaryRayPass   primary_pass;
     render::SsaaAdaptivePass ssaa_pass;
+    const explore::Atlas atlas;
     render::StarPipeline     star_pipe;
     render::NebulaVdbPass    nebula_pass;
     render::BlackHolePass    blackhole_pass;
@@ -395,7 +537,7 @@ int runInteractiveApp(const InteractiveOptions& opts) {
                 && primary_pass.init(ctx, shader_dir + "/primary_ray.spv")
                 && ssaa_pass.init(ctx, shader_dir + "/ssaa_classify.spv", shader_dir + "/ssaa_resolve.spv", 3840, 2160)
                 && star_pipe.init(ctx, shader_dir + "/star_cull.spv", shader_dir + "/star_splat.spv",
-                                  assets_dir + "/stars_catalog.bin", 3840, 2160)
+                                  assets_dir + "/stars_catalog.bin", 3840, 2160, &atlas)
                 && nebula_pass.init(ctx, shader_dir + "/nebula_vdb.spv", assets_dir + "/nebula_orion.svdb")
                 && blackhole_pass.init(ctx, shader_dir + "/blackhole_gr.spv")
                 && cockpit_pass.init(ctx, shader_dir + "/cockpit_3d.spv")
@@ -406,7 +548,21 @@ int runInteractiveApp(const InteractiveOptions& opts) {
         return 1;
     }
 
-    const uint32_t cube_blas_idx = bvh.buildCubeBlas(0.5f);
+    // Build GPU-only compacted BLASes for all detailed 3D sci-fi models (zero host AS builds!)
+    InteractiveBlasSet blas_set{};
+    blas_set.cube_idx = bvh.buildCubeBlas(0.5f);
+    {
+        const auto ship_m = render::generateStarshipMesh();
+        const auto stat_m = render::generateCoriolisStationMesh();
+        const auto gate_m = render::generateJumpGateRingMesh();
+        const auto ast0_m = render::generateAsteroidMesh(13u);
+        const auto ast1_m = render::generateAsteroidMesh(47u);
+        blas_set.starship_idx  = bvh.buildMeshBlas(ship_m.vertices, ship_m.indices);
+        blas_set.coriolis_idx  = bvh.buildMeshBlas(stat_m.vertices, stat_m.indices);
+        blas_set.jump_gate_idx = bvh.buildMeshBlas(gate_m.vertices, gate_m.indices);
+        blas_set.asteroid0_idx = bvh.buildMeshBlas(ast0_m.vertices, ast0_m.indices);
+        blas_set.asteroid1_idx = bvh.buildMeshBlas(ast1_m.vertices, ast1_m.indices);
+    }
     const render::SpectralBindings spec{
         .blackbody_lut_view = bb_lut_img.view,
         .blackbody_sampler  = bb_sampler,
@@ -500,14 +656,27 @@ int runInteractiveApp(const InteractiveOptions& opts) {
 
     render::HudControlState ctrl{};
     render::HudTelemetry    tel{};
+    EliteGameState          elite{};
     tel.cockpit.audio_active = audio_ok;
 
     // 6-DOF spaceship attitude, smooth angular momentum, true 3D Einstein 4-velocity u = gamma*beta & FP64 km coords!
     glm::dquat ship_q(1.0, 0.0, 0.0, 0.0);
     glm::dvec3 ang_vel(0.0, 0.0, 0.0);           // Smooth local (pitch, yaw, roll) rad/s
     glm::dvec3 u_world(0.0, 0.0, 0.0);           // True 3D relativistic proper velocity u = gamma * beta (in R^3!)
-    glm::dvec3 ship_pos_km(0.0, 0.0, 0.0);       // Exact FP64 world position in REAL kilometers!
-    glm::vec3  star_pos_pc(0.0f, 0.0f, 0.0f);    // Interstellar 3D position inside 65,536-star catalog (parsecs)
+    explore::Navigation nav;
+    explore::Position ship;
+    auto& ship_pos_km = ship.km;
+    render::ExplorationMap atlasMap;
+    std::string journalPath;
+    if (char* prefs = SDL_GetPrefPath("relsim", "relsim")) {
+        journalPath = std::string(prefs) + "survey-v1.log";
+        SDL_free(prefs);
+        std::ifstream journal(journalPath);
+        explore::Address entry;
+        while (journal >> entry.system >> entry.body)
+            if (atlas.contains(entry)) nav.surveyed.insert(entry);
+    }
+    glm::vec3 star_pos_pc(0);
     double     head_yaw       = 0.0;             // Pilot head yaw inside cockpit (rad)
     double     head_pitch     = 0.0;             // Pilot head pitch inside cockpit (rad)
     float      ship_roll_vis  = 0.0f;
@@ -515,6 +684,7 @@ int runInteractiveApp(const InteractiveOptions& opts) {
     float      sway_y         = 0.0f;
     float      g_kick         = 0.0f;
     bool       dragging       = false;
+    bool       rmb_laser_held = false;
     bool       running        = true;
     double     elapsed_s      = 0.0;
     uint32_t   frame_idx      = 0;
@@ -523,7 +693,14 @@ int runInteractiveApp(const InteractiveOptions& opts) {
     verify::SceneSetup active_scene{};
 
     auto resetShipPose = [&]() {
-        ship_pos_km    = glm::dvec3(0.0);
+        ship = {};
+        nav.charging.reset();
+        nav.landing = {};
+        nav.selected = {};
+        nav.approach = explore::Approach::StandOff;
+        nav.messageSeconds = 0;
+        nav.mapOpen = nav.scanRequested = false;
+        atlasMap.locate(atlas, ship);
         star_pos_pc    = glm::vec3(0.0f);
         ang_vel        = glm::dvec3(0.0);
         u_world        = glm::dvec3(0.0);
@@ -546,10 +723,13 @@ int runInteractiveApp(const InteractiveOptions& opts) {
 
     auto uploadScenePreset = [&]() {
         vkDeviceWaitIdle(ctx.device());
+        resetShipPose();
         if (ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace) {
-            active_scene = buildInteractiveSpaceshipScene(cur_w, cur_h, cube_blas_idx);
+            active_scene = buildInteractiveSpaceshipScene(cur_w, cur_h, blas_set);
+            star_pipe.selectGalaxy(0);
+            active_scene.spheres = systemSpheres(atlas.systems[0]);
             ctrl.kinematics_mode = render::KinematicsMode::Inertial;
-            ctrl.rapidity_eta    = 0.0; // Start at rest facing orbital ring gate; press RT/W to fly!
+            ctrl.rapidity_eta    = 0.0; // Start at rest facing Jump Gate & Coriolis Station; press RT/W to fly!
             ctrl.vfov_deg        = 60.0;
         } else if (ctrl.scene_preset == render::InteractiveScenePreset::TerrellPenrose) {
             active_scene = verify::buildGate3TerrellPenroseScene(cur_w, cur_h);
@@ -566,8 +746,6 @@ int runInteractiveApp(const InteractiveOptions& opts) {
             ctrl.kinematics_mode = render::KinematicsMode::HyperbolicRocket;
             ctrl.vfov_deg        = 40.0;
         }
-        resetShipPose();
-
         bvh.buildTlas(active_scene.instances);
         std::vector<physics::MovingTlasGroup> gpu_mgs;
         bvh.buildMovingTlasGroups(active_scene.moving_groups, active_scene.camera.world_pos, gpu_mgs);
@@ -580,7 +758,11 @@ int runInteractiveApp(const InteractiveOptions& opts) {
         cur_star_count = static_cast<uint32_t>(active_scene.stars.size());
         cur_mg_count   = static_cast<uint32_t>(gpu_mgs.size());
 
-        sph_buf = core::createBuffer(ctx, std::max<size_t>(1, cur_sph_count) * sizeof(physics::AnalyticSphere),
+        size_t sphereCapacity = std::max<size_t>(1, cur_sph_count);
+        if (ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace)
+            for (const auto& system : atlas.systems)
+                sphereCapacity = std::max(sphereCapacity, system.bodies.size() + sceneryCapacity);
+        sph_buf = core::createBuffer(ctx, sphereCapacity * sizeof(physics::AnalyticSphere),
                                      VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                                      VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, 0, true);
         if (cur_sph_count > 0) core::uploadToDeviceBuffer(ctx, active_scene.spheres.data(), cur_sph_count * sizeof(physics::AnalyticSphere), sph_buf);
@@ -607,6 +789,7 @@ int runInteractiveApp(const InteractiveOptions& opts) {
         last_tp = now;
         tel.frame_ms = (total_frames == 0) ? 16.6 : (0.9 * tel.frame_ms + 0.1 * (dt_s * 1000.0));
 
+        const int previousSystem = ship.system;
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
             hud.processEvent(ev);
@@ -629,25 +812,44 @@ int runInteractiveApp(const InteractiveOptions& opts) {
                     std::fprintf(stdout, "[interactive] Gamepad disconnected\n");
                 }
             } else if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
-                switch (ev.gbutton.button) {
-                    case SDL_GAMEPAD_BUTTON_SOUTH: { // A: cycle Vision Adaptation mode
-                        const int next_v = (static_cast<int>(ctrl.vision_mode) + 1) % 4;
-                        ctrl.vision_mode    = static_cast<render::VisionAdaptationMode>(next_v);
-                        ctrl.bloom_strength = render::getVisionProfile(ctrl.vision_mode).default_bloom;
-                        audio.triggerChime(740.0f, 0.14f);
-                        break;
+                if (ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace) {
+                    if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_BACK) {
+                        nav.mapOpen = !nav.mapOpen;
+                        continue;
                     }
+                    if (nav.mapOpen) {
+                        using render::MapInput;
+                        switch (ev.gbutton.button) {
+                        case SDL_GAMEPAD_BUTTON_DPAD_UP: case SDL_GAMEPAD_BUTTON_DPAD_LEFT:
+                            atlasMap.input(MapInput::Previous, atlas, nav); break;
+                        case SDL_GAMEPAD_BUTTON_DPAD_DOWN: case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
+                            atlasMap.input(MapInput::Next, atlas, nav); break;
+                        case SDL_GAMEPAD_BUTTON_SOUTH: atlasMap.input(MapInput::Open, atlas, nav); break;
+                        case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: case SDL_GAMEPAD_BUTTON_EAST:
+                            atlasMap.input(MapInput::Back, atlas, nav); break;
+                        case SDL_GAMEPAD_BUTTON_WEST: atlasMap.input(MapInput::Approach, atlas, nav); break;
+                        case SDL_GAMEPAD_BUTTON_NORTH: atlasMap.input(MapInput::Warp, atlas, nav); break;
+                        case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: atlasMap.input(MapInput::TimeScale, atlas, nav); break;
+                        default: break;
+                        }
+                        continue;
+                    }
+                }
+                if (ctrl.show_scientific_hud && ev.gbutton.button != SDL_GAMEPAD_BUTTON_START) continue;
+                switch (ev.gbutton.button) {
+                    case SDL_GAMEPAD_BUTTON_SOUTH: // A: Activate Relativistic Discovery Exo-Scanner!
+                        nav.scanRequested = true;
+                        break;
                     case SDL_GAMEPAD_BUTTON_EAST: // B: full stop emergency brake
                         ctrl.rapidity_eta = 0.0;
                         u_world = glm::dvec3(0.0);
                         audio.triggerChime(330.0f, 0.16f);
                         break;
-                    case SDL_GAMEPAD_BUTTON_WEST: // X: toggle cockpit canopy HUD
-                        ctrl.enable_cockpit_hud = !ctrl.enable_cockpit_hud;
-                        audio.triggerChime(587.0f, 0.12f);
+                    case SDL_GAMEPAD_BUTTON_WEST: // X: handled continuously below for Twin Pulse Lasers!
                         break;
-                    case SDL_GAMEPAD_BUTTON_NORTH: // Y: reset ship position & pose
-                        ctrl.reset_position_req = true;
+                    case SDL_GAMEPAD_BUTTON_NORTH: // Y: landing gear or takeoff
+                        if (nav.charging) nav.cancel();
+                        else if (ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace) nav.toggleLanding(atlas, ship);
                         audio.triggerChime(523.0f, 0.14f);
                         break;
                     case SDL_GAMEPAD_BUTTON_LEFT_STICK: // L3: toggle Uncoupled Newtonian Drift vs Fly-By-Wire
@@ -666,12 +868,25 @@ int runInteractiveApp(const InteractiveOptions& opts) {
                     default:
                         break;
                 }
-            } else if (ev.type == SDL_EVENT_KEY_DOWN && !hud.wantCaptureKeyboard()) {
+            } else if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat &&
+                       ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace &&
+                       (ev.key.key == SDLK_G || ev.key.key == SDLK_J || ev.key.key == SDLK_F ||
+                        (nav.mapOpen && ev.key.key == SDLK_ESCAPE))) {
+                if (ev.key.key == SDLK_G || ev.key.key == SDLK_ESCAPE) nav.mapOpen = !nav.mapOpen;
+                else if (ev.key.key == SDLK_F) nav.scanRequested = true;
+                else if (nav.charging) nav.cancel();
+                else nav.engage();
+                dragging = false;
+            } else if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat && !nav.mapOpen && !hud.wantCaptureKeyboard()) {
                 if (ev.key.key == SDLK_ESCAPE) running = false;
+                if (ev.key.key == SDLK_HOME) ctrl.reset_position_req = true;
+                if (ev.key.key == SDLK_L && ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace)
+                    nav.toggleLanding(atlas, ship);
                 if (ev.key.key == SDLK_TAB || ev.key.key == SDLK_H) {
                     ctrl.show_scientific_hud = !ctrl.show_scientific_hud;
                     audio.triggerChime(620.0f, 0.10f);
                 }
+                if (ev.key.key == SDLK_B) { ctrl.rapidity_eta = 0; u_world = glm::dvec3(0); }
                 if (ev.key.key == SDLK_C) {
                     ctrl.enable_cockpit_hud = !ctrl.enable_cockpit_hud;
                     audio.triggerChime(587.0f, 0.12f);
@@ -696,15 +911,17 @@ int runInteractiveApp(const InteractiveOptions& opts) {
                 if (ev.key.key == SDLK_SPACE && ctrl.kinematics_mode == render::KinematicsMode::HyperbolicRocket) {
                     ctrl.rocket_running = !ctrl.rocket_running;
                 }
-            } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN && !hud.wantCaptureMouse()) {
-                if (ev.button.button == SDL_BUTTON_LEFT) dragging = true;
+            } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN && !nav.mapOpen && !hud.wantCaptureMouse()) {
+                if (ev.button.button == SDL_BUTTON_LEFT)  dragging = true;
+                if (ev.button.button == SDL_BUTTON_RIGHT) rmb_laser_held = true;
             } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_UP) {
-                if (ev.button.button == SDL_BUTTON_LEFT) dragging = false;
-            } else if (ev.type == SDL_EVENT_MOUSE_MOTION && dragging && !hud.wantCaptureMouse()) {
+                if (ev.button.button == SDL_BUTTON_LEFT)  dragging = false;
+                if (ev.button.button == SDL_BUTTON_RIGHT) rmb_laser_held = false;
+            } else if (ev.type == SDL_EVENT_MOUSE_MOTION && dragging && !nav.mapOpen && !hud.wantCaptureMouse()) {
                 const double sgn = ctrl.invert_pitch ? 1.0 : -1.0;
                 head_yaw   = std::clamp(head_yaw + static_cast<double>(ev.motion.xrel) * 0.003, -1.30, 1.30);
                 head_pitch = std::clamp(head_pitch + sgn * static_cast<double>(ev.motion.yrel) * 0.003, -0.95, 0.95);
-            } else if (ev.type == SDL_EVENT_MOUSE_WHEEL && !hud.wantCaptureMouse()) {
+            } else if (ev.type == SDL_EVENT_MOUSE_WHEEL && !nav.mapOpen && !hud.wantCaptureMouse()) {
                 ctrl.vfov_deg = std::clamp(ctrl.vfov_deg * std::pow(0.85, static_cast<double>(ev.wheel.y)), 0.001, 90.0);
             }
         }
@@ -729,7 +946,7 @@ int runInteractiveApp(const InteractiveOptions& opts) {
         float look_x_in = 0.0f, look_y_in = 0.0f;
         float strafe_x_in = 0.0f, strafe_y_in = 0.0f;
 
-        if (gamepad) {
+        if (gamepad && !nav.mapOpen && !ctrl.show_scientific_hud) {
             tel.cockpit.gamepad_connected = true;
             const char* gname = SDL_GetGamepadName(gamepad);
             tel.cockpit.gamepad_name = gname ? gname : "SDL3 Gamepad";
@@ -755,12 +972,14 @@ int runInteractiveApp(const InteractiveOptions& opts) {
             if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_DPAD_DOWN))      strafe_y_in -= 1.0f;
             if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT))     strafe_x_in += 1.0f;
             if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_DPAD_LEFT))      strafe_x_in -= 1.0f;
-        } else {
+        } else if (!gamepad) {
             tel.cockpit.gamepad_connected = false;
             tel.cockpit.gamepad_name.clear();
         }
+        const bool laser_held = !ctrl.show_scientific_hud && !nav.mapOpen && (rmb_laser_held
+            || (gamepad && SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_WEST)));
 
-        if (!hud.wantCaptureKeyboard()) {
+        if (!nav.mapOpen && !hud.wantCaptureKeyboard()) {
             const bool* keys = SDL_GetKeyboardState(nullptr);
             if (keys) {
                 if (keys[SDL_SCANCODE_W])      rt_in = std::max(rt_in, 1.0f);
@@ -786,21 +1005,8 @@ int runInteractiveApp(const InteractiveOptions& opts) {
         elapsed_s += dt_clamped;
         const double pitch_sgn  = ctrl.invert_pitch ? 1.0 : -1.0;
 
-        // Left Stick + LB/RB: smooth 6-DOF angular momentum & fly-by-wire damping (zero gimbal lock)
-        const double tgt_pitch =  pitch_sgn * static_cast<double>(steer_pitch_in) * ctrl.stick_sensitivity;
-        const double tgt_yaw   = -static_cast<double>(steer_yaw_in) * ctrl.stick_sensitivity;
-        const double tgt_roll  = -static_cast<double>(roll_in) * (ctrl.stick_sensitivity * 1.25);
-        const double ang_blend = std::clamp(dt_clamped * 8.5, 0.02, 0.55);
-        ang_vel.x += (tgt_pitch - ang_vel.x) * ang_blend;
-        ang_vel.y += (tgt_yaw   - ang_vel.y) * ang_blend;
-        ang_vel.z += (tgt_roll  - ang_vel.z) * ang_blend;
-
-        if (glm::length(ang_vel) > 1e-6) {
-            const glm::dquat q_yaw   = glm::angleAxis(ang_vel.y * dt_clamped, glm::dvec3(0.0, 1.0, 0.0));
-            const glm::dquat q_pitch = glm::angleAxis(ang_vel.x * dt_clamped, glm::dvec3(1.0, 0.0, 0.0));
-            const glm::dquat q_roll  = glm::angleAxis(ang_vel.z * dt_clamped, glm::dvec3(0.0, 0.0, -1.0));
-            ship_q = glm::normalize(ship_q * q_yaw * q_pitch * q_roll);
-        }
+        ship_q = steerShip(ship_q, ang_vel, pitch_sgn * steer_pitch_in, steer_yaw_in, roll_in,
+                           ctrl.stick_sensitivity, std::clamp(dt_s, 0.0, 0.1));
 
         // Right Stick: move pilot head / vision inside the 3D cockpit cabin
         if (std::abs(look_x_in) > 1e-5f || std::abs(look_y_in) > 1e-5f) {
@@ -820,6 +1026,9 @@ int runInteractiveApp(const InteractiveOptions& opts) {
         const glm::dvec3 ship_up      = glm::normalize(ship_q * glm::dvec3(0.0, 1.0, 0.0));
 
         // True 3D Einstein Relativistic 4-Velocity (u = gamma * beta in R^3; v < c always in ALL 3D directions!)
+        const bool surfaceSequence = nav.landing.gear != explore::Gear::Flying;
+        const bool inWarp = nav.charging && nav.charging->duration > 0;
+        if (inWarp || surfaceSequence) rt_in = lt_in = strafe_x_in = strafe_y_in = 0;
         const float net_thrust = rt_in - lt_in;
         if (ctrl.kinematics_mode == render::KinematicsMode::HyperbolicRocket) {
             if (ctrl.rocket_running) {
@@ -844,7 +1053,23 @@ int runInteractiveApp(const InteractiveOptions& opts) {
                                             + ship_right   * (static_cast<double>(strafe_x_in) * 0.55)
                                             + ship_up      * (static_cast<double>(strafe_y_in) * 0.55);
             const double u_mag = glm::length(u_world);
-            if (glm::length(thrust_dir_vec) > 1e-5) {
+            double groundKm = 100;
+            if (!ctrl.uncoupled_drift && !inWarp)
+                for (const auto& b : atlas.systems[ship.system].bodies) {
+                    if (!explore::hasSurface(b.kind)) continue;
+                    const auto radial = ship.km - b.km;
+                    const double distance = glm::length(radial);
+                    if (distance > 1 && distance < b.radius * 1.01 + 100)
+                        groundKm = std::min(groundKm, distance - explore::surfaceRadius(b, radial / distance));
+                }
+            if (surfaceSequence) {
+                u_world = {};
+            } else if (groundKm < 100 && !inWarp) {
+                // Meter-scale control at touchdown and progressively faster flight toward orbit.
+                const double speedKmS = (0.055 + 0.015 * std::pow(std::max(0.0, groundKm), 1.55)) * ctrl.thrust_sensitivity;
+                const auto desired = thrust_dir_vec * (speedKmS / 299792.458);
+                u_world += (desired - u_world) * -std::expm1(-2.2 * dt_clamped);
+            } else if (glm::length(thrust_dir_vec) > 1e-5) {
                 // Multi-scale logarithmic proper-velocity throttle:
                 //   0..2s RT: 1 km/s .. 500 km/s (crisp orbital flight around Jump Gate & Terra Nova!)
                 //   2..5s RT: 0.01c .. 0.95c (Moon in ~2s, planetary cruise!)
@@ -861,7 +1086,7 @@ int runInteractiveApp(const InteractiveOptions& opts) {
 
             // In Easy Fly-By-Wire mode, gently carve 3D velocity direction toward ship nose (or tail if flying backward)
             const double u_now = glm::length(u_world);
-            if (!ctrl.uncoupled_drift && u_now > 1e-6 && std::abs(strafe_x_in) < 0.05f && std::abs(strafe_y_in) < 0.05f) {
+            if (!inWarp && !ctrl.uncoupled_drift && u_now > 1e-6 && std::abs(strafe_x_in) < 0.05f && std::abs(strafe_y_in) < 0.05f) {
                 const glm::dvec3 u_hat   = u_world / u_now;
                 const double     fwd_dot = glm::dot(u_hat, ship_forward);
                 const glm::dvec3 target_dir = (fwd_dot >= -0.25) ? ship_forward : -ship_forward;
@@ -876,10 +1101,9 @@ int runInteractiveApp(const InteractiveOptions& opts) {
             const double final_u = glm::length(u_world);
             ctrl.rapidity_eta = std::asinh(final_u);
             const auto rs = physics::stateFromRapidity(ctrl.rapidity_eta);
-            ctrl.ship_tau_yr += dt_clamped * 1e-6;
-            ctrl.earth_t_yr  += dt_clamped * 1e-6 * rs.gamma;
-            active_scene.camera.t_obs_scene += dt_clamped * 4.0;
-            if (active_scene.camera.t_obs_scene > 30.0) active_scene.camera.t_obs_scene = -30.0;
+            ctrl.ship_tau_yr += dt_clamped / physics::kJulianYearS;
+            ctrl.earth_t_yr  += dt_clamped * rs.gamma / physics::kJulianYearS;
+            active_scene.camera.t_obs_scene += dt_clamped * rs.gamma * (physics::kSpeedOfLight / 1000);
         } else {
             if (std::abs(net_thrust) > 1e-4f) {
                 const double rate = static_cast<double>(ctrl.thrust_sensitivity) * (1.0 + 0.42 * ctrl.rapidity_eta);
@@ -887,47 +1111,85 @@ int runInteractiveApp(const InteractiveOptions& opts) {
                                                0.0, 14.5087);
             }
             const auto rs = physics::stateFromRapidity(ctrl.rapidity_eta);
-            ctrl.ship_tau_yr += dt_clamped * 1e-6;
-            ctrl.earth_t_yr  += dt_clamped * 1e-6 * rs.gamma;
+            ctrl.ship_tau_yr += dt_clamped / physics::kJulianYearS;
+            ctrl.earth_t_yr  += dt_clamped * rs.gamma / physics::kJulianYearS;
         }
 
-        // Compose spaceship hull orientation with subtle visual bank & pilot head-look inside cabin
-        const glm::dquat q_bank = glm::angleAxis(static_cast<double>(ship_roll_vis) * 0.35, glm::dvec3(0.0, 0.0, -1.0));
-        const glm::dquat q_head = glm::angleAxis(-head_yaw, glm::dvec3(0.0, 1.0, 0.0))
-                                * glm::angleAxis(head_pitch, glm::dvec3(1.0, 0.0, 0.0));
-        const glm::dquat hull_q = glm::normalize(ship_q * q_bank);
-        const glm::dquat cam_q  = glm::normalize(hull_q * q_head);
-
         // Apply EXACT 1:1 REAL EINSTEIN PROPER VELOCITY (c = 299,792.458 km/s) in FP64 kilometers!
-        const auto cur_rs = physics::stateFromRapidity(ctrl.rapidity_eta);
-        const bool near_home_gate = (glm::length(ship_pos_km) < 2500.0);
+        bool near_home_gate = false;
         if (ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace) {
-            const double u_len = glm::length(u_world);
-            const glm::dvec3 vel_dir = (u_len > 1e-10) ? (u_world / u_len) : ship_forward;
-            active_scene.camera.velocity_dir = vel_dir;
-
-            if (ctrl.enable_spatial_flight && u_len > 1e-9) {
-                // Exact Einstein proper speed: dx_km / d_tau = (gamma * beta) * c_km_s = u_world * 299,792.458 km/s!
-                constexpr double kSpeedOfLightKmS = 299792.458;
-                const glm::dvec3 dpos_km = u_world * (kSpeedOfLightKmS * dt_clamped);
-                const double     ds_km   = glm::length(dpos_km);
-                ship_pos_km += dpos_km;
-                tel.cockpit.distance_travelled += ds_km;
-
-                // Real parsec travel through 65,536-star 3D catalog (1 pc = 3.08567758e13 km)
-                // Plus at very high gamma (> 20), smooth visual galactic cruise through 3D catalog stars
-                const double real_dpc = ds_km / 3.0856775814913673e13;
-                const double vis_dpc  = (cur_rs.gamma > 5.0)
-                    ? (std::min(cur_rs.gamma * 0.008, 25.0) * static_cast<double>(ctrl.interstellar_pc_rate) * dt_clamped)
-                    : 0.0;
-                const double d_pc = std::max(real_dpc, vis_dpc);
-                star_pos_pc += glm::vec3(vel_dir * d_pc);
-                tel.cockpit.parsecs_travelled += d_pc;
-                const float pc_dist = glm::length(star_pos_pc);
-                if (pc_dist > 350.0f) {
-                    star_pos_pc -= glm::normalize(star_pos_pc) * 700.0f;
+            if (surfaceSequence) {
+                nav.advanceLanding(atlas, ship, dt_s);
+                const auto up = nav.landing.up;
+                auto tangent = ship_forward - up * glm::dot(ship_forward, up);
+                if (glm::length(tangent) < 0.01)
+                    tangent = glm::cross(up, std::abs(up.y) < 0.9 ? glm::dvec3(0,1,0) : glm::dvec3(1,0,0));
+                const auto level = glm::quatLookAtRH(glm::normalize(tangent - 0.14 * up), up);
+                ship_q = glm::normalize(glm::slerp(ship_q, level, -std::expm1(-4.0 * dt_clamped)));
+                ang_vel = {};
+            } else if (ctrl.enable_spatial_flight && !inWarp) {
+                const auto start = ship.km;
+                if (explore::moveShip(atlas.systems[ship.system], ship.km, u_world, dt_clamped))
+                    ctrl.rapidity_eta = std::asinh(glm::length(u_world));
+                tel.cockpit.distance_travelled += glm::length(ship.km - start);
+                tel.cockpit.parsecs_travelled = tel.cockpit.distance_travelled / explore::kmPerPc;
+                atlas.rebase(ship);
+            }
+            std::string locked;
+            if (ship.system == previousSystem)
+                for (const auto& marker : tel.cockpit.nav_markers)
+                    if (marker.is_locked) { locked = marker.name; break; }
+            const auto flight = physics::stateFromRapidity(ctrl.rapidity_eta);
+            const auto events = tickEliteGameplay(elite, ship.km, u_world, flight.beta, flight.gamma,
+                rt_in, laser_held, nav.scanRequested, locked, ship.system == 0 && !nav.charging,
+                ctrl.helios_contracts, dt_clamped);
+            if (ctrl.kinematics_mode == render::KinematicsMode::Inertial)
+                ctrl.rapidity_eta = std::asinh(glm::length(u_world));
+            if (events.scan_started) audio.triggerChime(880, 0.16f);
+            if (events.discovery_logged) audio.triggerChime(1046.5f, 0.22f);
+            if (events.contract_completed) audio.triggerChime(1318.5f, 0.26f);
+            // Apply the fictional displacement after the ordinary proper-time step.
+            if (nav.advance(atlas, ship, dt_s)) {
+                const auto& target = atlas.at(nav.selected);
+                glm::dvec3 forward = glm::normalize(target.km - ship.km);
+                glm::dvec3 up = std::abs(forward.y) > 0.98 ? glm::dvec3(1,0,0) : glm::dvec3(0,1,0);
+                if (nav.approach == explore::Approach::LowPass && explore::hasSurface(target.kind)) {
+                    const auto tangent = glm::normalize(glm::cross(forward, up));
+                    up = -forward;
+                    forward = glm::normalize(tangent - up * 0.12);
+                }
+                ship_q = glm::quatLookAtRH(forward, up);
+                ang_vel = glm::dvec3(0);
+                ship_roll_vis = 0;
+                head_yaw = head_pitch = 0;
+                audio.triggerChime(784, 0.25f);
+            } else if (nav.charging && nav.charging->duration > 0 && nav.charging->distanceKm > 0.001) {
+                const auto dir = nav.charging->deltaKm / nav.charging->distanceKm;
+                const glm::dvec3 up = std::abs(dir.y) < 0.98 ? glm::dvec3(0,1,0) : glm::dvec3(1,0,0);
+                ship_q = glm::slerp(ship_q, glm::quatLookAtRH(dir, up), -std::expm1(-3.0 * dt_clamped));
+            }
+            if (ship.system != previousSystem) {
+                star_pipe.selectGalaxy(atlas.systems[ship.system].galaxy);
+                active_scene.spheres = systemSpheres(atlas.systems[ship.system]);
+                cur_sph_count = uint32_t(active_scene.spheres.size());
+                atlasMap.locate(atlas, ship);
+            }
+            if (nav.scanRequested) {
+                nav.scanRequested = false;
+                if (nav.scan(atlas, ship)) {
+                    audio.triggerChime(988, 0.18f);
+                    // Each successful survey is a single append. Repeated scans are idempotent.
+                    std::ofstream journal(journalPath, std::ios::app);
+                    const auto entry = nav.lastSurvey;
+                    journal << entry.system << ' ' << entry.body << '\n';
+                    if (!journal.flush()) nav.notify("Survey recorded for this session / journal unavailable");
                 }
             }
+            const double speed = glm::length(u_world);
+            active_scene.camera.velocity_dir = speed > 1e-10 ? u_world / speed :
+                ship_q * glm::dvec3(0,0,-1);
+            star_pos_pc = glm::vec3(atlas.systems[ship.system].pc + ship.km / explore::kmPerPc);
+            near_home_gate = ship.system == 0 && glm::length(ship.km) < 2500;
             // Within 2,500 km of the Orbital Jump Gate, use local_origin = ship_pos_km for TLAS;
             // beyond 2,500 km, pure FP64 floating origin at (0,0,0) for zero jitter out to 100+ AU!
             active_scene.camera.local_origin = near_home_gate ? glm::vec3(ship_pos_km) : glm::vec3(0.0f);
@@ -937,21 +1199,35 @@ int runInteractiveApp(const InteractiveOptions& opts) {
             active_scene.camera.star_pos_pc  = glm::vec3(0.0f);
         }
 
-        // Feed real-time procedural stereo audio engine
+        // Compose spaceship hull orientation with subtle visual bank & pilot head-look inside cabin
+        const glm::dquat q_bank = glm::angleAxis(static_cast<double>(ship_roll_vis) * 0.35, glm::dvec3(0.0, 0.0, -1.0));
+        const glm::dquat q_head = glm::angleAxis(-head_yaw, glm::dvec3(0.0, 1.0, 0.0))
+                                * glm::angleAxis(head_pitch, glm::dvec3(1.0, 0.0, 0.0));
+        const glm::dquat hull_q = glm::normalize(ship_q * q_bank);
+        const glm::dquat cam_q  = glm::normalize(hull_q * q_head);
+
+        const auto cur_rs = physics::stateFromRapidity(ctrl.rapidity_eta);
+
+
+
+        // Feed real-time procedural stereo audio engine (engines, warp, RCS, re-entry roar, pulse lasers, fuel scoop!)
         {
             const float rcs_mag = std::clamp(std::abs(steer_yaw_in) + std::abs(steer_pitch_in)
                                            + std::abs(roll_in) + std::abs(strafe_x_in) + std::abs(strafe_y_in),
                                              0.0f, 1.0f);
             const float rcs_pan = std::clamp(steer_yaw_in + roll_in + strafe_x_in * 0.6f, -1.0f, 1.0f);
             SpaceshipAudioParams ap{};
-            ap.throttle_rt = rt_in;
-            ap.brake_lt    = lt_in;
-            ap.rcs_mag     = rcs_mag;
-            ap.rcs_pan     = rcs_pan;
-            ap.beta        = static_cast<float>(cur_rs.beta);
-            ap.log_gamma   = static_cast<float>(std::log(std::max(cur_rs.gamma, 1.0)));
-            ap.master_vol  = ctrl.audio_volume;
-            ap.muted       = ctrl.audio_muted;
+            ap.throttle_rt  = rt_in;
+            ap.brake_lt     = lt_in;
+            ap.rcs_mag      = rcs_mag;
+            ap.rcs_pan      = rcs_pan;
+            ap.beta         = static_cast<float>(cur_rs.beta);
+            ap.log_gamma    = static_cast<float>(std::log(std::max(cur_rs.gamma, 1.0)));
+            ap.reentry_heat = elite.reentry_heat;
+            ap.laser_fire   = elite.laser_fire;
+            ap.fuel_scoop   = elite.fuel_scoop;
+            ap.master_vol   = ctrl.audio_volume;
+            ap.muted        = ctrl.audio_muted;
             audio.update(ap);
         }
 
@@ -1003,25 +1279,15 @@ int runInteractiveApp(const InteractiveOptions& opts) {
             // 3D Diegetic Nav Waypoints in real kilometers / AU (with exact forward relativistic aberration!)
             tel.cockpit.nav_markers.clear();
             if (ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace) {
-                struct Landmark { const char* name; glm::dvec3 pos_km; uint8_t kind; };
-                static constexpr std::array<Landmark, 7> kLandmarks = {{
-                    {"JUMP GATE",           {      0.0,       0.0,        -1.8}, 0},
-                    {"TERRA NOVA",          {  -9400.0,   -3200.0,    -19500.0}, 1},
-                    {"LUNA",                { 125000.0,   36000.0,   -362000.0}, 1},
-                    {"ARES IV",             {  26.0e6,    -8.5e6,     -73.0e6 }, 1},
-                    {"HELIOS PRIME (SUN)",  { -56.0e6,    28.0e6,    -135.9e6 }, 0},
-                    {"GARGANTUA (SGR A*)",  { 205.0e6,    72.0e6,    -592.0e6 }, 2},
-                    {"ORION NEBULA",        {      0.0,       0.0,   -1800.0e6}, 2},
-                }};
-
+                const auto& landmarks = atlas.systems[ship.system].bodies;
                 int   best_lock_idx = -1;
                 float best_lock_px  = 220.0f; // Auto-lock target closest to reticle within 220 px
                 const float cx = static_cast<float>(cur_w) * 0.5f;
                 const float cy = static_cast<float>(cur_h) * 0.5f;
 
-                for (size_t i = 0; i < kLandmarks.size(); ++i) {
-                    const auto& lm = kLandmarks[i];
-                    const glm::dvec3 rel = lm.pos_km - ship_pos_km;
+                for (size_t i = 0; i < landmarks.size(); ++i) {
+                    const auto& lm = landmarks[i];
+                    const glm::dvec3 rel = lm.km - ship_pos_km;
                     const double dist = glm::length(rel);
                     if (dist < 0.05) continue;
                     const glm::dvec3 d_rest = rel / dist;
@@ -1044,7 +1310,9 @@ int runInteractiveApp(const InteractiveOptions& opts) {
                     m.name    = lm.name;
                     m.dist_km = dist;
                     m.doppler = static_cast<float>(dop);
-                    m.kind    = lm.kind;
+                    m.kind    = (lm.kind == explore::Kind::Gate || lm.kind == explore::Kind::Station || lm.kind == explore::Kind::Star) ? 0 :
+                                (lm.kind == explore::Kind::BlackHole || lm.kind == explore::Kind::Nebula) ? 2 : 1;
+                    m.is_destination = nav.selected == explore::Address{ship.system, int(i)};
                     projectDir(d_obs, m.sx, m.sy, m.in_front, m.on_screen);
 
                     if (m.on_screen) {
@@ -1075,6 +1343,29 @@ int runInteractiveApp(const InteractiveOptions& opts) {
             tel.cockpit.reverse_flight = (cur_rs.beta > 0.0005) && (glm::dot(v_dir, ship_forward) < -0.25);
             tel.cockpit.ship_pos       = glm::vec3(ship_pos_km);
             tel.cockpit.star_pos_pc    = star_pos_pc;
+
+            // Mirror Elite gameplay & planetary entry telemetry to HUD
+            tel.cockpit.credits          = elite.credits;
+            tel.cockpit.pilot_rank       = pilotRankFromCredits(elite.credits);
+            tel.cockpit.active_contract  = ctrl.helios_contracts && ship.system == 0 ? contractTitle(elite.active_contract) : "";
+            tel.cockpit.hull_pct         = elite.hull_pct;
+            tel.cockpit.shield_pct       = elite.shield_pct;
+            tel.cockpit.fuel_pct         = elite.fuel_pct;
+            tel.cockpit.heat_pct         = elite.heat_pct;
+            tel.cockpit.in_orbital_mode  = elite.in_orbital_mode;
+            tel.cockpit.in_atmosphere    = elite.in_atmosphere;
+            tel.cockpit.nearest_body     = elite.nearest_body;
+            tel.cockpit.altitude_km      = elite.altitude_km;
+            tel.cockpit.vert_speed_kms   = elite.vert_speed_kms;
+            tel.cockpit.local_gravity_g  = elite.local_gravity_g;
+            tel.cockpit.reentry_heat     = elite.reentry_heat;
+            tel.cockpit.fuel_scoop       = elite.fuel_scoop;
+            tel.cockpit.scanning_active  = elite.scanning_active;
+            tel.cockpit.scan_progress    = elite.scan_progress;
+            tel.cockpit.scan_target_name = elite.scan_target_name;
+            tel.cockpit.banner_title     = elite.banner_title;
+            tel.cockpit.banner_sub       = elite.banner_sub;
+            tel.cockpit.banner_timer_s   = elite.banner_timer_s;
         }
 
         uint32_t rflags = 0u;
@@ -1124,8 +1415,10 @@ int runInteractiveApp(const InteractiveOptions& opts) {
         vkResetFences(ctx.device(), 1, &in_flight_fences[frame_idx]);
 
         // Build ImGui HUD frame
-        hud.beginFrame();
-        hud.buildScientificHud(ctrl, tel);
+        hud.beginFrame(ctrl.show_scientific_hud && !nav.mapOpen);
+        if (!nav.mapOpen) hud.buildScientificHud(ctrl, tel);
+        if (ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace)
+            atlasMap.draw(atlas, ship, nav);
 
         VkCommandBuffer cmd = cmds[frame_idx];
         vkResetCommandBuffer(cmd, 0);
@@ -1138,6 +1431,8 @@ int runInteractiveApp(const InteractiveOptions& opts) {
         // FP64 floating-origin update of planetary & star spheres inline in command buffer (< 1 us, zero jitter!)
         if (ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace && cur_sph_count > 0) {
             std::vector<physics::AnalyticSphere> shifted = active_scene.spheres;
+            appendSurfaceScenery(shifted, atlas.systems[ship.system], ship.km);
+            cur_sph_count = static_cast<uint32_t>(shifted.size());
             const glm::dvec3 origin_shift = ship_pos_km - glm::dvec3(active_scene.camera.local_origin);
             for (auto& sp : shifted) {
                 const glm::dvec3 rel(sp.center_d[0] - origin_shift.x,
@@ -1174,13 +1469,33 @@ int runInteractiveApp(const InteractiveOptions& opts) {
         const uint32_t active_mg_count =
             (ctrl.scene_preset != render::InteractiveScenePreset::MixedSpace || near_home_gate) ? cur_mg_count : 0u;
 
-        const auto pc = physics::buildCameraBoostPC(
+        auto pc = physics::buildCameraBoostPC(
             active_scene.camera,
             sph_buf.bda, cur_sph_count,
             star_buf.bda, cur_star_count,
             active_has_tlas,
             mg_buf.bda, active_mg_count,
-            probe_buf.bda);
+            probe_buf.bda,
+            (ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace) ? bvh.meshTableBda() : 0ULL);
+        float skyVisibility = 1.0f;
+        pc.visual_time_s = float(std::fmod(elapsed_s, 3600.0));
+        if (ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace) {
+            double nearest = 20.0;
+            for (uint32_t i = 0; i < active_scene.spheres.size(); ++i) {
+                const auto& s = active_scene.spheres[i];
+                if (s.material_id != 201 && s.material_id != 102 && s.material_id != 206) continue;
+                const glm::dvec3 center(s.center_d[0], s.center_d[1], s.center_d[2]);
+                const double radii = glm::length(ship.km - center) / s.radius_d;
+                if (radii < nearest) {
+                    nearest = radii;
+                    pc.atmosphere_index = i;
+                    const auto up = (ship.km-center) / std::max(1e-9, radii*s.radius_d);
+                    const auto light = glm::dvec3(s.light_dir[0],s.light_dir[1],s.light_dir[2]);
+                    double daylight = glm::smoothstep(-0.12, 0.10, glm::dot(up,light));
+                    skyVisibility = float(1.0 - daylight*(1.0-glm::smoothstep(1.0008,1.014,radii)));
+                }
+            }
+        }
         const auto tlas_arr = bvh.tlasArray();
 
         auto linBarrier = [](VkCommandBuffer c) {
@@ -1198,8 +1513,8 @@ int runInteractiveApp(const InteractiveOptions& opts) {
         profilers[frame_idx].endPass(cmd, p_ray);
 
         const bool use_ssaa      = ctrl.enable_ssaa && (ctrl.scene_preset != render::InteractiveScenePreset::CmbExtreme);
-        const bool use_nebula    = ctrl.enable_nebula && (ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace);
-        const bool use_stars     = ctrl.enable_stars && (ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace);
+        const bool use_nebula    = ship.system == 0 && ctrl.enable_nebula && (ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace);
+        const bool use_stars     = ctrl.enable_stars && skyVisibility > 0.001f && (ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace);
         const bool use_blackhole = (ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace);
 
         if (use_ssaa || use_nebula || use_stars || use_blackhole) {
@@ -1239,7 +1554,7 @@ int runInteractiveApp(const InteractiveOptions& opts) {
         if (use_stars) {
             linBarrier(cmd);
             const uint32_t p_st = profilers[frame_idx].beginPass(cmd, "star_catalog_wave64");
-            const float star_gain = vision.star_gain_scale * ctrl.star_brightness_mult;
+            const float star_gain = vision.star_gain_scale * ctrl.star_brightness_mult * skyVisibility;
             star_pipe.dispatch(cmd, active_scene.camera, bb_lut_img.view, bb_sampler,
                                diag_img.view, linear_img.view, vision.ev_cull_floor, star_gain);
             profilers[frame_idx].endPass(cmd, p_st);
@@ -1250,18 +1565,24 @@ int runInteractiveApp(const InteractiveOptions& opts) {
             const uint32_t p_bh = profilers[frame_idx].beginPass(cmd, "blackhole_gr_wave32");
             render::BlackHoleRenderParams bhp{};
             bhp.ship_pos_km   = ship_pos_km;
-            bhp.bh_world_km   = { 205.0e6,   72.0e6,  -592.0e6}; // Gargantua / Sgr A* at 4.21 AU (630M km)
-            bhp.bh_rs_km      = 12.0e6;                          // Exact Sgr A* Schwarzschild radius = 12,000,000 km!
-            bhp.sun0_world_km = { -56.0e6,   28.0e6,  -135.9e6}; // Helios Prime at 1.000 AU (149.6M km)
-            bhp.sun0_rad_km   = 696340.0;                        // Exact Solar radius = 696,340 km (109x Earth!)
-            bhp.sun0_temp     = 5778.0f;
-            bhp.sun1_world_km = { 950.0e6, -320.0e6, -2500.0e6}; // Rigel Beacon at 18.0 AU (2.7B km)
-            bhp.sun1_rad_km   = 54.0e6;                          // 78 solar radii blue supergiant!
-            bhp.sun1_temp     = 12500.0f;
+            const auto& system = atlas.systems[ship.system];
+            const auto& sun = system.bodies[system.primary];
+            bhp.sun0_world_km = sun.km;
+            bhp.sun0_rad_km = sun.radius;
+            bhp.sun0_temp = sun.temperature;
+            if (ship.system != 0) {
+                bhp.bh_rs_km = 0;
+                bhp.sun1_rad_km = 0;
+            }
             bhp.time_s        = static_cast<float>(elapsed_s);
             bhp.mw_gain       = (ctrl.vision_mode == render::VisionAdaptationMode::HumanEyeCockpitDay) ? 0.04f
                               : (ctrl.vision_mode == render::VisionAdaptationMode::Astrophotography)   ? 0.28f
                                                                                                        : 0.13f;
+            bhp.atmo_up       = elite.atmo_up;
+            bhp.atmo_density  = pc.atmosphere_index == UINT32_MAX ? elite.atmo_density : 0.f;
+            bhp.atmo_tint     = elite.atmo_tint;
+            bhp.atmo_sun_elev = elite.atmo_sun_elev;
+            bhp.mw_gain *= skyVisibility;
             blackhole_pass.dispatch(cmd, active_scene.camera, diag_img.view,
                                     bb_lut_img.view, bb_sampler, linear_img.view, bhp);
             profilers[frame_idx].endPass(cmd, p_bh);
@@ -1288,8 +1609,8 @@ int runInteractiveApp(const InteractiveOptions& opts) {
             // Velocity vector transformed into ship-local coordinates (for 3D holo prograde & warp dust)
             const glm::dvec3 vel_ship = glm::normalize(glm::inverse(hull_q) * active_scene.camera.velocity_dir);
 
-            // Physical pilot eye position inside 3D cabin: G-force recoil + banking sway + subtle engine micro-vibration
-            const float vib = (rt_in * 0.0028f + lt_in * 0.0018f);
+            // Physical pilot eye position: G-force recoil + banking sway + engine & atmospheric re-entry buffeting!
+            const float vib = (rt_in * 0.0028f + lt_in * 0.0018f + elite.reentry_heat * 0.0085f);
             const float vx  = vib * std::sin(static_cast<float>(elapsed_s) * 47.0f);
             const float vy  = vib * std::cos(static_cast<float>(elapsed_s) * 61.0f);
             const glm::vec3 eye_pos(
@@ -1319,6 +1640,10 @@ int runInteractiveApp(const InteractiveOptions& opts) {
             cp.ship_roll       = ship_roll_vis;
             cp.ship_pitch      = static_cast<float>(ang_vel.x);
             cp.rcs_yaw         = steer_yaw_in;
+            cp.reentry_heat    = elite.reentry_heat;
+            cp.laser_fire      = elite.laser_fire;
+            cp.scan_wave       = elite.scan_wave;
+            cp.fuel_scoop      = elite.fuel_scoop;
             cp.enable_cockpit  = true;
             cp.enable_dust     = (ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace);
             cp.uncoupled_drift = ctrl.uncoupled_drift;
@@ -1394,7 +1719,7 @@ int runInteractiveApp(const InteractiveOptions& opts) {
 
         VkSemaphoreSubmitInfo wait_si{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, nullptr,
                                       img_avail_sems[frame_idx], 0,
-                                      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0};
+                                      VK_PIPELINE_STAGE_2_BLIT_BIT, 0};
         VkCommandBufferSubmitInfo cmd_si{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, nullptr, cmd, 0};
         VkSemaphoreSubmitInfo sig_si{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, nullptr,
                                      render_done_sems[sc_img_idx], 0,
@@ -1478,6 +1803,13 @@ int runInteractiveApp(const InteractiveOptions& opts) {
     const uint32_t vvl_errs = ctx.validationErrorCount();
     std::fprintf(stdout, "[interactive] Rendered %u frames (%s) | VVL errors=%u\n",
                  total_frames, swapchain.info().mode_label.c_str(), vvl_errs);
+
+    if (opts.smoke_frames && ctrl.scene_preset == render::InteractiveScenePreset::MixedSpace) {
+        const char* gearNames[] = {"flying", "descending", "landed", "ascending"};
+        std::fprintf(stdout, "[flight] System=%s | Target=%s | Gear=%s | Position=%.6f,%.6f,%.6f km\n",
+                     atlas.systems[ship.system].name.c_str(), atlas.at(nav.selected).name.c_str(),
+                     gearNames[static_cast<int>(nav.landing.gear)], ship.km.x, ship.km.y, ship.km.z);
+    }
 
     for (auto& s : render_done_sems) vkDestroySemaphore(ctx.device(), s, nullptr);
     for (uint32_t i = 0; i < kFramesInFlight; ++i) {

@@ -1,4 +1,5 @@
 #include "render/star_pipeline.hpp"
+#include "app/exploration.hpp"
 #include "core/vk_context.hpp"
 
 #include <array>
@@ -80,7 +81,8 @@ bool StarPipeline::init(const core::VulkanContext& ctx,
                         const std::string& splat_spv_path,
                         const std::string& catalog_bin_path,
                         uint32_t max_width,
-                        uint32_t max_height) {
+                        uint32_t max_height,
+                        const explore::Atlas* atlas) {
     ctx_ = &ctx;
     VkDevice dev = ctx.device();
 
@@ -96,19 +98,27 @@ bool StarPipeline::init(const core::VulkanContext& ctx,
         std::fprintf(stderr, "[star_pipeline] Invalid star catalog header in %s\n", catalog_bin_path.c_str());
         return false;
     }
-    catalog_count_ = hdr.count;
-    std::vector<physics::StarGPU> host_stars(catalog_count_);
-    f.read(reinterpret_cast<char*>(host_stars.data()),
-           static_cast<std::streamsize>(catalog_count_ * sizeof(physics::StarGPU)));
-
-    catalog_buf_ = core::createBuffer(
-        ctx, catalog_count_ * sizeof(physics::StarGPU),
-        VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-        VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, 0, true);
-    if (!core::uploadToDeviceBuffer(ctx, host_stars.data(),
-                                    catalog_count_ * sizeof(physics::StarGPU), catalog_buf_)) {
+    std::vector<physics::StarGPU> background(hdr.count);
+    if (!f.read(reinterpret_cast<char*>(background.data()), background.size() * sizeof(physics::StarGPU)))
         return false;
+    std::vector<physics::StarGPU> packed;
+    catalogs_.clear();
+    if (atlas) {
+        for (size_t i = 0; i < atlas->galaxies.size(); ++i) {
+            auto field = atlas->starField(int(i), background);
+            catalogs_.push_back({uint32_t(packed.size()), uint32_t(field.size())});
+            packed.insert(packed.end(), field.begin(), field.end());
+        }
+    } else {
+        packed = std::move(background);
+        catalogs_.push_back({0, hdr.count});
     }
+    selectGalaxy(0);
+    auto bytes = packed.size() * sizeof(physics::StarGPU);
+    catalog_buf_ = core::createBuffer(
+        ctx, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+        VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, 0, true);
+    if (!core::uploadToDeviceBuffer(ctx, packed.data(), bytes, catalog_buf_)) return false;
 
     const uint32_t max_tx = (max_width + 15u) / 16u;
     const uint32_t max_ty = (max_height + 15u) / 16u;
@@ -222,6 +232,12 @@ bool StarPipeline::init(const core::VulkanContext& ctx,
     return true;
 }
 
+void StarPipeline::selectGalaxy(size_t index) {
+    const auto range = catalogs_.at(index);
+    catalog_offset_ = VkDeviceSize(range.first) * sizeof(physics::StarGPU);
+    catalog_count_ = range.count;
+}
+
 void StarPipeline::shutdown() {
     if (!ctx_) return;
     VkDevice dev = ctx_->device();
@@ -315,7 +331,7 @@ void StarPipeline::dispatch(VkCommandBuffer cmd,
     cpc.max_visible_stars  = kMaxVisibleStars;
     cpc.max_promoted       = kMaxPromotedStars;
     cpc.rel_flags          = cam.rel_flags;
-    cpc.catalog_bda        = catalog_buf_.bda;
+    cpc.catalog_bda        = catalog_buf_.bda + catalog_offset_;
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cull_pipeline_);
     VkDescriptorImageInfo  lut_i{blackbody_sampler, blackbody_lut_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};

@@ -42,6 +42,12 @@ struct MovingGroupInput {
     std::vector<TlasInstanceDesc> instances_in_obj_frame;
 };
 
+struct MeshGeomEntry {
+    uint64_t vert_bda = 0;
+    uint64_t idx_bda  = 0;
+};
+static_assert(sizeof(MeshGeomEntry) == 16);
+
 class BvhManager {
 public:
     static constexpr uint32_t kTotalTlasSlots = 1 + physics::kMaxMovingTlasGroups; // 9
@@ -52,7 +58,9 @@ public:
     bool init(const core::VulkanContext& ctx);
     void shutdown();
 
-    // Build and compact a triangle BLAS strictly on the GPU (zero host AS commands)
+    // Build and compact arbitrary indexed triangle BLAS strictly on the GPU (zero host AS commands)
+    uint32_t buildMeshBlas(const std::vector<glm::vec3>& vertices,
+                           const std::vector<uint32_t>& indices);
     uint32_t buildCubeBlas(float half_extent = 0.5f);
 
     // Build static TLAS (slot 0, S_world beta_obj = 0); guarantees a valid handle even if empty
@@ -67,6 +75,7 @@ public:
     [[nodiscard]] bool hasTlas() const noexcept { return has_static_instances_; }
     [[nodiscard]] std::array<VkAccelerationStructureKHR, kTotalTlasSlots> tlasArray() const noexcept;
     [[nodiscard]] const std::vector<BlasMesh>& blasList() const noexcept { return blas_list_; }
+    [[nodiscard]] uint64_t meshTableBda() const noexcept { return mesh_table_buf_.bda; }
 
 private:
     struct TlasSlot {
@@ -78,9 +87,11 @@ private:
 
     bool buildTlasIntoSlot(uint32_t slot, const std::vector<TlasInstanceDesc>& instances);
     void destroyTlasSlot(uint32_t slot);
+    void syncMeshTableBuffer();
 
-    const core::VulkanContext*        ctx_ = nullptr;
-    std::vector<BlasMesh>             blas_list_;
+    const core::VulkanContext*            ctx_ = nullptr;
+    std::vector<BlasMesh>                 blas_list_;
+    core::AllocatedBuffer                 mesh_table_buf_;
     std::array<TlasSlot, kTotalTlasSlots> tlas_slots_{};
     bool                              has_static_instances_ = false;
     uint32_t                          dummy_blas_idx_       = UINT32_MAX;

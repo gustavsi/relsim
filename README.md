@@ -1,4 +1,4 @@
-# relsim — Relativistic Spaceship & Time-Dilation Simulator
+# relsim — Free-roam relativistic space exploration
 
 [![Platform](https://img.shields.io/badge/Platform-Linux%20x86--64-2ea44f?logo=linux&logoColor=white)](#requirements)
 [![Vulkan](https://img.shields.io/badge/Vulkan-1.4%20Core-ac162c?logo=vulkan&logoColor=white)](#architecture)
@@ -6,11 +6,29 @@
 [![Slang](https://img.shields.io/badge/Shaders-Slang%20%E2%86%92%20SPIR--V%201.6-6f42c1)](#architecture)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
-**`relsim`** is a native Linux x86-64 **Vulkan 1.4 / Slang** real-time relativistic spaceship simulator combining **Special Relativity** (aberration, Doppler spectral shifting, $D^4$ relativistic beaming, Terrell–Penrose length contraction, time dilation, Rindler hyperbolic acceleration) and **General Relativity** (Schwarzschild null-geodesic gravitational lensing around a `12,000,000 km` supermassive black hole) inside a **1:1 real astrophysical scale** star system and 65,536-star 3D Milky Way catalog.
+Fly from the Helios jump gate to the cloud deck of an ocean world, plot a course to Saturn, or cross the Local Group and survey a star system in Andromeda. The native Linux cockpit combines relativistic six-axis flight with a fictional warp drive. The atlas contains **32 visitable systems** across the Milky Way, Andromeda and Triangulum.
 
-![relsim 3D PBR Starship Bridge overlooking Terra Nova and Gargantua](docs/screenshots/bridge_preview.png)
+![A surveyed ocean world viewed from the relsim cockpit](docs/screenshots/exploration_orbit.png)
 
----
+## Your first flight
+
+1. Launch `relsim` and press **G** or **View/Back** to open the navigation atlas. **Universe** opens the galaxy chart. Select a galaxy, a star system and a destination using the chart or its list.
+2. For a first stop, choose **Milky Way → Sol → Earth**. **Stand-off** frames the planet from space. **Low pass** places the ship 2 km above local terrain, looking toward the horizon.
+3. Press **J** or **Y** in the atlas. After a three-second charge, the cockpit turns toward the course and shows the remaining distance and travel time. Cruise speed is one light-year per second. Short routes take at least five seconds in transit. For long crossings, **RB** in the atlas cycles the travel clock through 1×, 1,000× and 100,000×. **J** or **Y** in flight cancels warp at your current position.
+4. After a low pass over land, use **Y** or **L** within 15 km of the surface to lower the gear. The ship descends onto the terrain and stays parked. Use the same button to lift off. Left stick steers, the right stick looks around, and **LB/RB** bank left and right. Assisted flight slows the throttle response near the surface for low-altitude maneuvers.
+5. Press **A** or **F** within four body radii to survey a nearby object. **Survey log** recalls discoveries across launches. Use **W/S** for thrust, steer with the arrows and toggle the cockpit with **C**. You can fly between neighboring systems under ordinary thrust, too.
+
+![The navigation atlas with a route selected](docs/screenshots/exploration_atlas.png)
+
+![View from the parked cockpit on Terra Nova, with trees and a cloud deck](docs/screenshots/exploration_landing.png)
+
+### Scale and scenery
+
+Local positions use kilometers in a double-precision system frame. System and galaxy offsets use parsecs. Warp advances the ship along the plotted displacement after the ordinary physics step. It preserves incoming proper velocity and keeps the sublight odometer independent of the fictional drive. Cruise integrates position as `dx = c u dτ` and coordinate time as `dt = γ dτ`, where `u = γβ`. The atlas reports three-dimensional distances. The system and galaxy charts compress their radial scale to keep nearby and distant targets selectable.
+
+Sol's eight planets use mean radii and approximate orbital semimajor axes. Their phases are fixed, illustrative placements. Earth and the other world surfaces use procedural geography. Alongside Sol and the original Helios scene, the atlas includes 30 seeded fictional systems. The Local Group layout represents approximate separations. The additional catalog stars provide the surrounding sky. [JPL planetary parameters](https://ssd.jpl.nasa.gov/planets/phys_par.html) · [JPL orbital elements](https://ssd.jpl.nasa.gov/planets/approx_pos.html)
+
+The terrain renderer and ship contact use the same relief function on rocky, frozen, desert and ocean worlds. Ocean worlds have coastlines, grassland cover, water glint and a moving cloud deck above the ground. Saturn and some generated gas giants have ring systems. Near the ground, seeded trees and rocky outcrops provide scale during landing. Exploration takes place from the ship. Helios contracts and credits can be enabled in the flight menu.
 
 ## Highlights
 
@@ -36,7 +54,7 @@
 
 | Body | Real Radius | Distance from Spawn | Scale |
 | :--- | ---: | ---: | :--- |
-| **Orbital Jump Gate** | `850 m` ring | `1.8 km` | Station-scale orbital frame |
+| **Orbital Jump Gate** | `850 m` ring | `2.4 km` | Station-scale orbital frame |
 | **Terra Nova (Earth)** | `6,371 km` | `21,880 km` | High Earth orbit |
 | **Luna (Moon)** | `1,737 km` | `384,650 km` | Real Earth–Moon distance (`1.28` light-sec) |
 | **Ares IV (Mars)** | `3,390 km` | `0.52 AU` (`78M km`) | Real interplanetary Mars distance |
@@ -57,11 +75,17 @@
 | **3D RCS Strafe (Up/Down/L/R)** | **D-Pad** | **Space** / **Left Ctrl** |
 | **Pilot Head-Look in 3D Cabin** | **Right Stick** (**R3** recenter) | **Left-Drag** (**R** recenter) |
 | **Toggle Pure Einstein Drift** | **L3** | **U** |
-| **Cycle Eye Adaptation Mode** | **A** | **V** |
-| **Emergency Full Stop ($\beta=0$)** | **B** | Menu button |
-| **Toggle 3D Cockpit & HUD** | **X** | **C** |
-| **Return to Home Star System** | **Y** | Menu button |
-| **Flight Menu & Physics Lab** | **Start** / **Back** | **Tab** or **H** |
+| **Survey / discovery scanner** | **A** | **F** |
+| **Fire Twin Pulse Lasers** | **X** (hold) | **Right-Click** (hold) |
+| **Emergency Full Stop ($\beta=0$)** | **B** | **B** or menu button |
+| **Toggle 3D Cockpit & HUD** | Menu | **C** |
+| **Cycle Eye Adaptation Mode** | Menu | **V** |
+| **Land / take off** | **Y** | **L** |
+| **Return to Home Star System** | Menu button | **Home** |
+| **Navigation atlas** | **Back / View** | **G** |
+| **Browse atlas** | **D-pad** selects, **A** opens, **B/LB** goes up, **X** changes approach | Chart or list |
+| **Engage / cancel plotted warp** | **Y** in atlas or during travel | **J** |
+| **Flight Menu & Physics Lab** | **Start** | **Tab** or **H** |
 | **Telephoto Zoom ($90^\circ \to 0.001^\circ$)** | — | **Scroll Wheel** |
 | **Mute / Unmute Audio** | Menu | **M** |
 
@@ -98,11 +122,14 @@ cmake --build --preset linux-debug-vvl
 ./build/linux-release-radv/relsim
 
 # Optional flags
-./build/linux-release-radv/relsim --force-hdr-mode=sdr --vsync
+# VSync uses FIFO by default. Pass --no-vsync to request an unlocked presentation mode.
+./build/linux-release-radv/relsim --force-hdr-mode=sdr
 ./build/linux-release-radv/relsim --width=2560 --height=1440
 ```
 
 ---
+
+To create a relocatable Linux game directory after building, run `cmake --install build/linux-release-radv --prefix ./out/relsim` and launch `./out/relsim/relsim`. The installed build uses the adjacent `assets/` and `shaders/` directories.
 
 ## Architecture & Performance (RX 9060 XT / RDNA 4)
 
@@ -120,7 +147,7 @@ All compute shaders are authored in **Slang**, compiled directly to **SPIR-V 1.6
 | `bloom_fft_wave64` | 64 | 1024×512×3 Stockham Radix-2 2D FFT chromatic Airy + 6-vane aperture diffraction bloom |
 | `color_hdr_wave64` | 64 | ACES RGC (`l_cyan=1.400`) + AgX or ACES 2.0 (Hellwig JMh + 362-entry cusp LUTs) → sRGB / HDR10 PQ / scRGB |
 
-### Verified Throughput (`AMD Radeon RX 9060 XT`, Mesa RADV 26.2.8)
+### Original simulator throughput, before the exploration renderer (`AMD Radeon RX 9060 XT`, Mesa RADV 26.2.8)
 - **1440p (`2560×1440`):** `3.397 ms` median (**294.4 FPS** — target $\le 6.94\text{ ms}$)
 - **4K (`3840×2160`):** `4.989 ms` median (**200.5 FPS** — target $\le 16.67\text{ ms}$)
 - **1080p Full Interactive Bridge + Black Hole + Cockpit (`1920×1080`):** ~`4.7 ms` (**~210 FPS**, `165 MB` VRAM)
@@ -129,7 +156,7 @@ All compute shaders are authored in **Slang**, compiled directly to **SPIR-V 1.6
 
 ## Verification Suite (`--headless --verify`)
 
-`relsim` includes a zero-WSI headless verification suite validated under Vulkan Validation Layers + Synchronization Validation (`VVL errors = 0`, `NaN = 0`, `Inf = 0`):
+`relsim` includes a zero-WSI headless verification suite. The original simulator reference measurements below were captured under Vulkan Validation Layers + Synchronization Validation (`VVL errors = 0`, `NaN = 0`, `Inf = 0`):
 
 ```bash
 # Run CPU physics unit tests
@@ -156,5 +183,6 @@ ctest --preset linux-debug-vvl --output-on-failure
 
 ## Scientific Assets & Licensing
 
+- The Barlow interface font is distributed under the SIL Open Font License 1.1. See [the font license](assets/fonts/Barlow-OFL.txt).
 - All binary scientific assets in `assets/` are generated reproducibly by `tools/assets/build_all_assets.py` (with SHA-256 verification in `tools/assets/manifest.sha256` and full dataset attributions in [`assets/LICENSES.md`](assets/LICENSES.md)).
 - This project is licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see [`LICENSE`](LICENSE) for full terms.

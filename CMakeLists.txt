@@ -22,6 +22,7 @@ include(cmake/SlangShader.cmake)
 
 # Shared Slang module dependencies
 set(SLANG_MODULE_DEPS
+    "${CMAKE_SOURCE_DIR}/shaders/common/terrain_height.inc"
     "${CMAKE_SOURCE_DIR}/shaders/common/types.slang"
     "${CMAKE_SOURCE_DIR}/shaders/relativity/boost_fp64.slang"
     "${CMAKE_SOURCE_DIR}/shaders/relativity/ray_cones.slang"
@@ -182,6 +183,8 @@ target_link_libraries(relsim_physics INTERFACE glm::glm)
 add_executable(relsim
     src/main.cpp
     src/app/interactive_app.cpp
+    src/app/exploration.cpp
+    src/render/exploration_map.cpp
     src/app/spaceship_audio.cpp
     src/core/vk_context.cpp
     src/core/vma_allocator.cpp
@@ -189,6 +192,7 @@ add_executable(relsim
     src/core/swapchain_hdr.cpp
     src/core/timestamp_profiler.cpp
     src/render/bvh_manager.cpp
+    src/render/mesh_builder.cpp
     src/render/atmosphere_lut.cpp
     src/render/primary_ray_pass.cpp
     src/render/ssaa_adaptive_pass.cpp
@@ -238,6 +242,21 @@ else()
     target_compile_definitions(relsim PRIVATE RELSIM_HAS_SDL3=0)
 endif()
 
+# A self-contained data layout; the host supplies its SDL3 and Vulkan runtime.
+install(TARGETS relsim RUNTIME DESTINATION .)
+install(DIRECTORY "${RELSIM_SHADER_OUTPUT_DIR}/" DESTINATION shaders FILES_MATCHING PATTERN "*.spv")
+install(DIRECTORY "${CMAKE_SOURCE_DIR}/assets/" DESTINATION assets)
+install(FILES README.md LICENSE DESTINATION .)
+install(DIRECTORY docs/screenshots DESTINATION docs)
+install(FILES "${volk_SOURCE_DIR}/LICENSE.md" DESTINATION licenses RENAME volk.md)
+install(FILES "${vma_SOURCE_DIR}/LICENSE.txt" DESTINATION licenses RENAME vma.txt)
+install(FILES "${vk-bootstrap_SOURCE_DIR}/LICENSE.txt" DESTINATION licenses RENAME vk-bootstrap.txt)
+install(FILES "${glm_SOURCE_DIR}/copying.txt" DESTINATION licenses RENAME glm.txt)
+install(FILES "${nlohmann_json_SOURCE_DIR}/LICENSE.MIT" DESTINATION licenses RENAME nlohmann-json.txt)
+install(FILES "${stb_SOURCE_DIR}/LICENSE" DESTINATION licenses RENAME stb.txt)
+install(FILES "${tinyexr_SOURCE_DIR}/LICENSE" DESTINATION licenses RENAME tinyexr.txt)
+install(FILES "${imgui_SOURCE_DIR}/LICENSE.txt" DESTINATION licenses RENAME imgui.txt)
+
 # Auxiliary target to audit RADV ACO shader statistics (VGPRs <= 96, 0 spills)
 add_custom_target(audit_shaderstats
     COMMAND ${CMAKE_COMMAND} -E env RADV_DEBUG=shaderstats $<TARGET_FILE:relsim> --headless --verify --gate=sanity
@@ -254,4 +273,7 @@ if(RELSIM_BUILD_TESTS)
     target_link_libraries(test_relativity_cpu PRIVATE relsim_physics)
     target_compile_options(test_relativity_cpu PRIVATE -Wall -Wextra -Wpedantic)
     add_test(NAME relativity_cpu COMMAND test_relativity_cpu)
+    add_executable(test_exploration tests/test_exploration.cpp src/app/exploration.cpp)
+    target_link_libraries(test_exploration PRIVATE relsim_physics)
+    add_test(NAME exploration_cpu COMMAND test_exploration)
 endif()

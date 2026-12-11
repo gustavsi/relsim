@@ -219,8 +219,9 @@ bool SwapchainHdr::buildSwapchain(uint32_t width, uint32_t height, VkSwapchainKH
         }
     }
 
-    std::fprintf(stdout, "[swapchain_hdr] %ux%u | %s | Images=%u | HDRMeta=%s\n",
+    std::fprintf(stdout, "[swapchain_hdr] %ux%u | %s | Images=%u | Present=%s | HDRMeta=%s\n",
                  extent.width, extent.height, info_.mode_label.c_str(), actual_count,
+                 chosen_pm == VK_PRESENT_MODE_FIFO_KHR ? "FIFO" : chosen_pm == VK_PRESENT_MODE_MAILBOX_KHR ? "MAILBOX" : "IMMEDIATE",
                  info_.hdr_metadata_sent ? "SENT" : "N/A");
     return true;
 }

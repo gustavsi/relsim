@@ -19,6 +19,10 @@ struct CockpitPC {
     float  ship_pitch;
     float  rcs_yaw;
     uint   flags;             // bit0: enable 3D cockpit, bit1: enable warp dust streaks, bit2: uncoupled drift
+    float  reentry_heat;      // 0..1 blazing orange atmospheric re-entry plasma on canopy & struts
+    float  laser_fire;        // 0..1 twin wing pulse-laser bolts & muzzle flash
+    float  scan_wave;         // 0..1 expanding cyan holographic discovery scanner pulse
+    float  fuel_scoop;        // 0..1 golden solar plasma shimmer when scooping near Helios Prime
 };
 
 [[vk::binding(0, 0)]] RWTexture2D<float4>             io_linear_xyz;
@@ -322,6 +326,17 @@ float3 shadePbrCockpit(float3 p, float3 n, float3 v_dir, int mat, float ao) {
     float  dop_mix = clamp(pc.beta * 1.15, 0.0, 1.0);
     float3 ext_col = lerp(float3(0.90, 0.95, 1.08), float3(0.45, 0.85, 1.75), dop_mix)
                    * (0.85 + 0.70 * dop_mix + 0.30 * pc.throttle_rt);
+    // Atmospheric re-entry fire, solar fuel scoop golden glow, and pulse-laser muzzle flash light the 3D cockpit!
+    if (pc.reentry_heat > 0.02) {
+        float flick = 0.80 + 0.25 * sin(pc.time_s * 38.0 + p.x * 12.0);
+        ext_col += float3(2.4, 0.72, 0.14) * (pc.reentry_heat * flick * 1.6);
+    }
+    if (pc.fuel_scoop > 0.02) {
+        ext_col += float3(1.8, 1.25, 0.42) * (pc.fuel_scoop * 0.95);
+    }
+    if (pc.laser_fire > 0.02) {
+        ext_col += float3(0.35, 1.45, 2.2) * (pc.laser_fire * 1.15);
+    }
     float3 ext_dir = normalize(float3(0.32, 0.55, -0.78));
 
     // Console emissive bounce light illuminating the sculpted deck, bezels & titanium ribs
@@ -339,7 +354,7 @@ float3 shadePbrCockpit(float3 p, float3 n, float3 v_dir, int mat, float ao) {
     if (mat == 2) {
         float weave = 0.5 + 0.5 * sin(p.x * 220.0) * sin(p.z * 220.0);
         float seam  = smoothstep(0.47, 0.495, abs(frac(p.x * 3.4) - 0.5));
-        base_albedo = float3(0.042, 0.048, 0.058) * (0.90 + 0.14 * weave) * (1.0 - 0.45 * seam);
+        base_albedo = float3(0.10, 0.12, 0.125) * (0.90 + 0.14 * weave) * (1.0 - 0.45 * seam);
         rough       = 0.44;
         metallic    = 0.22;
     } else if (mat == 7) {
@@ -349,9 +364,10 @@ float3 shadePbrCockpit(float3 p, float3 n, float3 v_dir, int mat, float ao) {
     } else {
         float groove = smoothstep(0.46, 0.495, abs(frac(p.y * 7.5) - 0.5));
         float brush  = hash31(floor(p * float3(140.0, 26.0, 140.0)));
-        base_albedo  = float3(0.11, 0.125, 0.15) * (0.86 + 0.24 * brush) * (1.0 - 0.50 * groove);
+        float paint = smoothstep(0.02,0.04,abs(p.y+0.15));
+        base_albedo = lerp(float3(0.90,0.21,0.044),float3(0.53,0.56,0.51),paint) * (0.86 + 0.24 * brush) * (1.0 - 0.50 * groove);
         rough        = lerp(0.22, 0.34, brush);
-        metallic     = 0.90;
+        metallic     = 0.48;
     }
 
     float3 f0     = lerp(float3(0.04), base_albedo, metallic);
@@ -440,6 +456,44 @@ float3 shadeCanopyGlassAndHolo(float3 rd, float3 ext_xyz, float exp_inv) {
                 holo_rgb += scol * streak * (0.24 * spd * smoothstep(0.06, 0.25, sa));
             }
         }
+    }
+
+    // 4. Atmospheric Re-Entry Thermal Plasma Licking the Curved Canopy Edges!
+    if (pc.reentry_heat > 0.02) {
+        float edge = clamp(length(rd.xy * float2(1.05, 1.35)) - 0.28, 0.0, 1.0);
+        float ang  = atan2(rd.y, rd.x);
+        float streak = 0.55 + 0.45 * sin(ang * 14.0 + pc.time_s * 18.0) * cos(ang * 9.0 - pc.time_s * 11.0);
+        float p_glow = pow(edge, 1.8) * streak * pc.reentry_heat;
+        float3 fire_c = lerp(float3(1.85, 0.42, 0.06), float3(2.8, 1.55, 0.45), p_glow);
+        holo_rgb += fire_c * (p_glow * 1.35);
+    }
+
+    // 5. Twin 3D HDR Pulse Laser Beams Converging Ahead from Left & Right Wing Hardpoints!
+    if (pc.laser_fire > 0.02 && rd.z < -0.2) {
+        float2 p2 = rd.xy / max(-rd.z, 0.15);
+        for (float side = -1.0; side <= 1.0; side += 2.0) {
+            float2 a = float2(side * 0.52, -0.34); // Wing hardpoint screen origin
+            float2 b = float2(0.0, 0.0);           // Convergence reticle ahead
+            float2 ab = b - a;
+            float  t_seg = clamp(dot(p2 - a, ab) / max(dot(ab, ab), 1e-5), 0.0, 1.0);
+            float  dist  = length((p2 - a) - ab * t_seg);
+            // Animated plasma bolt pulses racing from wings toward target
+            float  pulse = smoothstep(0.15, 0.85, sin(t_seg * 18.0 - pc.time_s * 55.0) * 0.5 + 0.5);
+            float  core  = exp(-dist * 145.0) * (0.45 + 0.85 * pulse);
+            float  halo  = exp(-dist * 36.0)  * 0.35;
+            float3 lcol  = lerp(float3(0.25, 1.35, 2.6), float3(1.5, 2.2, 2.8), core);
+            holo_rgb += lcol * (core + halo) * (pc.laser_fire * (0.35 + 0.65 * t_seg));
+        }
+    }
+
+    // 6. Expanding Holographic Discovery Scanner Wave Ring!
+    if (pc.scan_wave > 0.01 && pc.scan_wave < 0.99 && rd.z < -0.1) {
+        float2 p2 = rd.xy / max(-rd.z, 0.15);
+        float  r_ang = length(p2);
+        float  r_tgt = pc.scan_wave * 1.15;
+        float  ring  = exp(-abs(r_ang - r_tgt) * 42.0) * (1.0 - pc.scan_wave);
+        float  grid  = 0.7 + 0.3 * sin(atan2(p2.y, p2.x) * 24.0);
+        holo_rgb += float3(0.18, 1.45, 1.85) * (ring * grid * 1.25);
     }
 
     if (any(holo_rgb > float3(1e-5))) {

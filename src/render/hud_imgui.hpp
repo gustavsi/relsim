@@ -86,14 +86,13 @@ struct HudControlState {
     bool                   reset_position_req    = false;
 
     // Spaceship Cabin, Flight & Audio Controls
+    bool                   helios_contracts      = false;
     bool                   enable_cockpit_hud    = true;
     bool                   show_scientific_hud   = false; // Clean full-screen spaceship bridge by default! (Tab/Start opens menu)
     bool                   enable_spatial_flight = true;
     bool                   uncoupled_drift       = false; // True = Pure Einstein Inertial Drift (Expanse flip-and-burn)
-    float                  flight_speed_scale    = 22.0f; // Local scene units/s at cruising speed
-    float                  interstellar_pc_rate  = 2.6f;  // Parsecs/s per (gamma*beta) in 3D star catalog
     float                  thrust_sensitivity    = 1.25f; // Proper thrust acceleration responsiveness for RT/LT
-    float                  stick_sensitivity     = 1.65f; // rad/s ship steer & head look rate
+    float                  stick_sensitivity     = 2.10f; // rad/s ship steer & head look rate
     bool                   invert_pitch          = false;
     bool                   swap_sticks           = false; // Swap Left/Right sticks if preferred
     float                  audio_volume          = 0.70f;
@@ -124,6 +123,7 @@ struct NavMarker3D {
     bool        in_front  = false;
     bool        on_screen = false;
     bool        is_locked = false;
+    bool        is_destination = false;
     uint8_t     kind      = 0; // 0 = Station/Star, 1 = Planet, 2 = Black Hole / Nebula
 };
 
@@ -156,6 +156,29 @@ struct CockpitTelemetry {
     glm::vec3   ship_pos{0.0f};
     glm::vec3   star_pos_pc{0.0f};
     std::vector<NavMarker3D> nav_markers;
+
+    // Elite: Dangerous gameplay & planetary entry telemetry
+    uint64_t    credits          = 1000;
+    std::string pilot_rank       = "AIMLESS";
+    std::string active_contract;
+    float       hull_pct         = 100.0f;
+    float       shield_pct       = 100.0f;
+    float       fuel_pct         = 100.0f;
+    float       heat_pct         = 24.0f;
+    bool        in_orbital_mode  = false;
+    bool        in_atmosphere    = false;
+    std::string nearest_body;
+    double      altitude_km      = 0.0;
+    double      vert_speed_kms   = 0.0;
+    float       local_gravity_g  = 0.0f;
+    float       reentry_heat     = 0.0f;
+    float       fuel_scoop       = 0.0f;
+    bool        scanning_active  = false;
+    float       scan_progress    = 0.0f;
+    std::string scan_target_name;
+    std::string banner_title;
+    std::string banner_sub;
+    float       banner_timer_s   = 0.0f;
 };
 
 struct HudTelemetry {
@@ -185,7 +208,7 @@ public:
     void shutdown();
 
     void processEvent(const SDL_Event& ev);
-    void beginFrame();
+    void beginFrame(bool gamepadMenu);
     void buildScientificHud(HudControlState& ctrl, const HudTelemetry& tel);
     void renderDynamic(VkCommandBuffer cmd,
                        VkImageView swapchain_view,

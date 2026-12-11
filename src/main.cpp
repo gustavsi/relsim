@@ -19,7 +19,7 @@ void printUsage(const char* argv0) {
                  "  --perf-bench                    Run 1440p (>=144 FPS) & 4K (>=60 FPS) RX 9060 XT benchmark\n"
                  "  --force-hdr-mode=MODE           auto | pq | scrgb | sdr (interactive Wayland HDR mode)\n"
                  "  --smoke-frames=N                Render N interactive Wayland/HDR frames and exit cleanly\n"
-                 "  --vsync                         Enable FIFO VSync in interactive mode\n"
+                 "  --vsync / --no-vsync            Toggle interactive VSync (default: on)\n"
                  "  --width=N                       Window/target width (default: 1280 headless, 1920 interactive)\n"
                  "  --height=N                      Window/target height (default: 720 headless, 1080 interactive)\n"
                  "  --output-dir=PATH               Artifacts output directory (default: artifacts)\n"
@@ -62,6 +62,8 @@ int main(int argc, char** argv) {
             v_opts.run_perf_bench = true;
         } else if (std::strcmp(arg, "--vsync") == 0) {
             i_opts.vsync = true;
+        } else if (std::strcmp(arg, "--no-vsync") == 0) {
+            i_opts.vsync = false;
         } else if (std::strcmp(arg, "--vvl") == 0) {
             vvl_set = true;
             v_opts.enable_vvl = true;

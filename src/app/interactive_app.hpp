@@ -12,7 +12,7 @@ struct InteractiveOptions {
     uint32_t           height       = 1080;
     core::HdrForceMode hdr_mode     = core::HdrForceMode::Auto;
     bool               enable_vvl   = false;
-    bool               vsync        = false;
+    bool               vsync        = true;
     uint32_t           smoke_frames = 0; // > 0: render N real Wayland frames and exit cleanly
     std::string        output_dir   = "artifacts";
 };

@@ -7,7 +7,7 @@ public static const uint kRelFlagFiniteLightTime = 1u << 3;
 public static const uint kRelFlagSurfaceGridTex  = 1u << 4;
 public static const uint kRelFlagRichVisuals     = 1u << 5;
 
-// Layout-identical to relsim::physics::AnalyticSphere (96 bytes)
+// Layout-identical to relsim::physics::AnalyticSphere (112 bytes)
 public struct AnalyticSphere {
     public float3 center;
     public float  radius;
@@ -23,6 +23,8 @@ public struct AnalyticSphere {
     public double center_d_y;
     public double center_d_z;
     public double radius_d;
+    public float3 light_dir;
+    public uint surface_seed;
 };
 
 // Layout-identical to relsim::physics::MovingTlasGroup (64 bytes)
@@ -66,7 +68,13 @@ public struct PointStar {
     public uint   flags;
 };
 
-// Layout-identical to relsim::physics::CameraBoostPC (240 bytes <= 256 B Vulkan 1.4 limit)
+// Layout-identical to relsim::render::MeshGeomEntry (16 bytes)
+public struct MeshGeomEntry {
+    public uint64_t vert_bda;
+    public uint64_t idx_bda;
+};
+
+// Layout-identical to relsim::physics::CameraBoostPC (256 bytes <= 256 B Vulkan 1.4 limit)
 public struct CameraBoostPC {
     public double f_para;
     public double r_para;
@@ -111,5 +119,8 @@ public struct CameraBoostPC {
     public GpuProbeResult*  probe;
     public double           t_obs_scene;
     public uint             moving_group_count;
-    public uint             pad_m2;
+    public float            visual_time_s;
+    public uint             atmosphere_index;
+    public uint             pad_atmo;
+    public uint64_t         mesh_table_bda;
 };

@@ -76,7 +76,8 @@ void starCullMain(uint3 tid : SV_DispatchThreadID) {
 
     float3 rel_pc = float3(st.pos_x, st.pos_y, st.pos_z) - pc.cam_pos_pc;
     float  dist_pc = length(rel_pc);
-    if (dist_pc < 1e-6) {
+    bool resolved = (st.vel_z_flags_u16 & (1u << 27u)) != 0u;
+    if (dist_pc < (resolved ? 0.002 : 1e-6)) {
         return;
     }
     float3 d_rest = rel_pc / dist_pc;
@@ -140,6 +141,8 @@ void starCullMain(uint3 tid : SV_DispatchThreadID) {
             sph.center_d_y    = double(rel_pc.y) * double(kParsecM);
             sph.center_d_z    = double(rel_pc.z) * double(kParsecM);
             sph.radius_d      = double(radius_m);
+            sph.light_dir = float3(0);
+            sph.surface_seed = 0;
             promoted_spheres[pslot] = sph;
         }
         // Keep splatting close-approach stars so stars passing close by during 3D interstellar flight never vanish!

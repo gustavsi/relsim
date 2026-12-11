@@ -49,8 +49,12 @@ struct BlackHolePC {
     float    sun1_temp;
     float    mw_gain;
     uint32_t rel_flags;
+    float    atmo_up[3];
+    float    atmo_density;
+    float    atmo_tint[3];
+    float    atmo_sun_elev;
 };
-static_assert(sizeof(BlackHolePC) == 144);
+static_assert(sizeof(BlackHolePC) == 176);
 static_assert(sizeof(BlackHolePC) <= 256);
 
 } // namespace
@@ -183,6 +187,14 @@ void BlackHolePass::dispatch(VkCommandBuffer cmd,
     pc.sun1_temp       = p.sun1_temp;
     pc.mw_gain         = p.mw_gain;
     pc.rel_flags       = cam.rel_flags;
+    pc.atmo_up[0]      = p.atmo_up.x;
+    pc.atmo_up[1]      = p.atmo_up.y;
+    pc.atmo_up[2]      = p.atmo_up.z;
+    pc.atmo_density    = p.atmo_density;
+    pc.atmo_tint[0]    = p.atmo_tint.x;
+    pc.atmo_tint[1]    = p.atmo_tint.y;
+    pc.atmo_tint[2]    = p.atmo_tint.z;
+    pc.atmo_sun_elev   = p.atmo_sun_elev;
 
     VkDescriptorImageInfo diag_i{VK_NULL_HANDLE, in_diag_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo lut_i{blackbody_sampler, blackbody_lut_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};

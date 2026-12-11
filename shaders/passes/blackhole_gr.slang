@@ -24,6 +24,10 @@ struct BlackHolePC {
     float  sun1_temp;
     float  mw_gain;         // Milky Way Galactic Band & Core brightness scale
     uint   rel_flags;
+    float3 atmo_up;         // Local zenith normal when entering a planet's atmosphere
+    float  atmo_density;    // 0 = deep space, 1 = surface sea-level atmospheric scattering
+    float3 atmo_tint;       // Planet Rayleigh sky color (blue for Terra Nova, amber for Ares IV)
+    float  atmo_sun_elev;   // Solar elevation at ship position (-1..+1)
 };
 
 [[vk::binding(0, 0)]] Texture2D<float4>   in_diag;        // x=t_primary, y=doppler, z=hit_id
@@ -340,6 +344,30 @@ void blackholeGrMain(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {
     // 3. Unlensed Milky Way Galactic Plane & Bulge for open sky outside black hole sphere
     if (!bh_touched && hit_id == 0.0) {
         out_xyz += evalMilkyWayCoreXYZ(rd, D_obs, use_doppler, use_beaming);
+    }
+
+    // 4. Seamless Planetary Atmospheric Entry Sky Dome & Aerial Perspective (Terra Nova / Ares IV!)
+    if (pc.atmo_density > 0.002) {
+        float  dens    = clamp(pc.atmo_density, 0.0, 1.0);
+        float  zenith  = dot(rd, normalize(pc.atmo_up));
+        float  day_f   = smoothstep(-0.22, 0.25, pc.atmo_sun_elev);
+        float  hor_f   = pow(1.0 - clamp(zenith, 0.0, 1.0), 3.2);
+        float3 sky_zen = pc.atmo_tint * (0.28 + 0.72 * day_f);
+        float3 sky_hor = lerp(float3(0.92, 0.52, 0.28), float3(0.72, 0.88, 1.05), day_f);
+        float3 sky_rgb = lerp(sky_zen, sky_hor, hor_f) * (dens * (0.15 + 0.95 * day_f));
+
+        // Subtle solar Mie scatter glow toward Helios Prime inside the atmosphere
+        float3 to_sun = normalize(pc.sun0_rel_pos);
+        float  mie    = pow(max(dot(rd, to_sun), 0.0), 12.0) * dens * day_f;
+        sky_rgb      += float3(1.15, 0.92, 0.65) * (mie * 0.45);
+
+        if (hit_id == 0.0) {
+            float star_fade = 1.0 - 0.82 * dens * day_f;
+            out_xyz = out_xyz * star_fade + rgbToXyzD65(sky_rgb);
+        } else {
+            float haze = (1.0 - exp(-t_primary * 0.00055 * dens)) * 0.65;
+            out_xyz = lerp(out_xyz, rgbToXyzD65(sky_rgb * 0.85), clamp(haze, 0.0, 0.75));
+        }
     }
 
     if (all(isfinite(out_xyz))) {
