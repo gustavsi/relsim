@@ -580,8 +580,17 @@ public TraceSampleResult traceRelativisticSample(double2 pixel_pos,
                             float ice = smoothstep(0.76, 0.91, abs(n_hit.y) + 0.12 * detail);
                             float shallows = smoothstep(0.41, 0.49, elev);
                             float3 water = lerp(float3(0.011,0.041,0.15), float3(0.035,0.33,0.35), shallows);
-                            float wetness = smoothstep(0.29, 0.68, detail + 0.10 * (1.0-abs(n_hit.y)));
+                            float latitude = abs(n_hit.y);
+                            float climate = saturate(0.58 + 0.22 * sin(n_hit.x * 8.0 + n_hit.z * 5.0 + offset.x)
+                                                     + 0.18 * fbm3(n_hit * 4.7 + offset.yzx));
+                            float wetness = smoothstep(0.29, 0.68, detail + 0.10 * (1.0-latitude));
+                            float tropical = smoothstep(0.05, 0.42, 1.0 - latitude) * (1.0 - climate * 0.48);
+                            float desert = smoothstep(0.55, 0.86, climate) * smoothstep(0.04, 0.45, 1.0 - latitude);
+                            float tundra = smoothstep(0.58, 0.91, latitude);
                             float3 grass = lerp(float3(0.30,0.25,0.095), float3(0.043,0.19,0.055), wetness);
+                            grass = lerp(grass, float3(0.035,0.27,0.11), tropical * 0.72);
+                            grass = lerp(grass, float3(0.56,0.34,0.12), desert * 0.78);
+                            grass = lerp(grass, float3(0.47,0.51,0.42), tundra * 0.82);
                             grass *= 0.65 + 0.7 * fine;
                             if (footprint < 0.00012) {
                                 float clumps = fbm3(n_hit * (s.radius*1.6) + offset);
@@ -590,6 +599,9 @@ public TraceSampleResult traceRelativisticSample(double2 pixel_pos,
                             float3 shore = lerp(float3(0.57,0.47,0.27),grass,smoothstep(0.49,0.53,elev));
                             float peaks = smoothstep(0.60,0.79,elev + ridge*0.045);
                             float3 land = lerp(shore,float3(0.32,0.29,0.25)*(0.5+ridge),peaks);
+                            land = lerp(land, grass, smoothstep(0.50, 0.57, elev));
+                            float snow = smoothstep(0.68, 0.92, latitude + elev * 0.18);
+                            land = lerp(land, float3(0.84,0.87,0.88), snow * smoothstep(0.50, 0.76, elev));
                             surf_rgb = lerp(lerp(land,water,ocean_mask),float3(0.78,0.85,0.91),ice);
                             ocean_mask *= 1.0 - ice;
                             float deck = cloudCover(n_hit, offset, pc.visual_time_s);

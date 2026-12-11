@@ -327,6 +327,10 @@ void ExplorationMap::draw(const explore::Atlas& atlas, const explore::Position& 
     ImGui::BeginChild("Destinations", {0, height});
     const char* headings[] = {"GALAXIES", "STAR SYSTEMS", "SYSTEM OBJECTS"};
     ImGui::TextColored({0.50f, 0.79f, 0.82f, 1}, "%s", headings[level_]);
+    if (level_ == 1) {
+        ImGui::TextDisabled("%d deterministic systems in this galaxy", generatedSystemsPerGalaxy);
+        ImGui::TextDisabled("Coordinates and planets are seeded from their system address");
+    }
     for (const auto& p : points) {
         if (p.index < 0) continue;
         if (ImGui::Selectable(p.name.c_str(), p.selected)) picked = p.index;

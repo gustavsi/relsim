@@ -6,7 +6,7 @@
 [![Slang](https://img.shields.io/badge/Shaders-Slang%20%E2%86%92%20SPIR--V%201.6-6f42c1)](#architecture)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
-Fly from the Helios jump gate to the cloud deck of an ocean world, plot a course to Saturn, or cross the Local Group and survey a star system in Andromeda. The native Linux cockpit combines relativistic six-axis flight with a fictional warp drive. The atlas contains **32 visitable systems** across the Milky Way, Andromeda and Triangulum.
+Fly from the Helios jump gate to the cloud deck of an ocean world, plot a course to Saturn, or cross the Local Group and survey a star system in Andromeda. The native Linux cockpit combines relativistic six-axis flight with a fictional warp drive. The atlas contains **12,290 deterministic visitable systems** across the Milky Way, Andromeda and Triangulum. Each galaxy exposes 4,096 seeded systems, while the first ten per galaxy retain named guided routes.
 
 ![A surveyed ocean world viewed from the relsim cockpit](docs/screenshots/exploration_orbit.png)
 
@@ -26,9 +26,9 @@ Fly from the Helios jump gate to the cloud deck of an ocean world, plot a course
 
 Local positions use kilometers in a double-precision system frame. System and galaxy offsets use parsecs. Warp advances the ship along the plotted displacement after the ordinary physics step. It preserves incoming proper velocity and keeps the sublight odometer independent of the fictional drive. Cruise integrates position as `dx = c u dτ` and coordinate time as `dt = γ dτ`, where `u = γβ`. The atlas reports three-dimensional distances. The system and galaxy charts compress their radial scale to keep nearby and distant targets selectable.
 
-Sol's eight planets use mean radii and approximate orbital semimajor axes. Their phases are fixed, illustrative placements. Earth and the other world surfaces use procedural geography. Alongside Sol and the original Helios scene, the atlas includes 30 seeded fictional systems. The Local Group layout represents approximate separations. The additional catalog stars provide the surrounding sky. [JPL planetary parameters](https://ssd.jpl.nasa.gov/planets/phys_par.html) · [JPL orbital elements](https://ssd.jpl.nasa.gov/planets/approx_pos.html)
+Sol's eight planets use mean radii and approximate orbital semimajor axes. Their phases are fixed, illustrative placements. Earth and the other world surfaces use procedural geography. Alongside Sol and the original Helios scene, the atlas includes 12,288 seeded fictional systems. Every generated system derives its star, orbital layout, planet family, radius, climate seed and surface relief from its galaxy and system address, so the same route is reproducible without a hand-authored planet list. The Local Group layout represents approximate separations. The additional catalog stars provide the surrounding sky. [JPL planetary parameters](https://ssd.jpl.nasa.gov/planets/phys_par.html) · [JPL orbital elements](https://ssd.jpl.nasa.gov/planets/approx_pos.html)
 
-The terrain renderer and ship contact use the same relief function on rocky, frozen, desert and ocean worlds. Ocean worlds have coastlines, grassland cover, water glint and a moving cloud deck above the ground. Saturn and some generated gas giants have ring systems. Near the ground, seeded trees and rocky outcrops provide scale during landing. Exploration takes place from the ship. Helios contracts and credits can be enabled in the flight menu.
+The terrain renderer and ship contact use the same relief function on rocky, frozen, desert and ocean worlds. The ocean-world material now combines latitude, moisture, aridity and elevation into tropical forest, temperate grassland, desert, tundra, snow and alpine bands, with coastlines, water glint and a moving cloud deck above the ground. Saturn and some generated gas giants have ring systems. Near the ground, seeded trees and rocky outcrops provide scale during landing. Exploration takes place from the ship. Helios contracts and credits can be enabled in the flight menu.
 
 ## Highlights
 

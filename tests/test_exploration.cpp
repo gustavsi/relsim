@@ -99,7 +99,9 @@ int main() {
         require(wing.y < 0, "Bank input raised the selected wing");
     }
     const Atlas atlas, again;
-    require(atlas.galaxies.size() == 3 && atlas.systems.size() == 32, "Incomplete atlas");
+    require(atlas.galaxies.size() == 3 &&
+                atlas.systems.size() == 2 + size_t(3 * generatedSystemsPerGalaxy),
+            "Incomplete procedural atlas");
     checkInertialFlight();
     checkDescent(atlas);
     checkAtmosphericSky(atlas);
@@ -113,6 +115,8 @@ int main() {
             const auto& b = atlas.at(a);
             require(b.km == again.at(a).km && b.seed == again.at(a).seed, "Unstable world seed");
             require(b.radius > 0 && std::isfinite(glm::length(b.km)), "Invalid body");
+            // Exercise every guided route and a deterministic sample of the large catalog.
+            if (i >= 32 && (i % 257 != 0 || j != 0)) continue;
             nav.selected = a;
             nav.approach = Approach::StandOff;
             nav.engage();
