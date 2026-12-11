@@ -346,6 +346,8 @@ float3 shadeAtmosphere(float3 base, AnalyticSphere s, float3 ro, float3 rd,
     float3 n = normalize((t - along) * rd - perp);
     float3 seed = terrainOffset(s.surface_seed);
     float cloud = cloudCover(n, seed, time);
+    float high_cloud = smoothstep(0.49, 0.68, fbm3(n * 14.0 + seed.zxy + float3(time * 0.0007, 2.0, -time * 0.0004)));
+    cloud = saturate(cloud * 0.78 + high_cloud * 0.30);
     if (length(c) < 1.03 * s.radius) {
         float3 weather = n * (s.radius*0.11) + seed + float3(time*0.002,0,0);
         float moisture = fbm3(weather) + 0.24*fbm3(weather*3.7 + seed);
@@ -563,12 +565,14 @@ public TraceSampleResult traceRelativisticSample(double2 pixel_pos,
                         float  mu_view = max(-dot(n_hit, rd_eval), 0.001);
                         float3 offset = terrainOffset(s.surface_seed);
                         float continent = continentField(n_hit.x,n_hit.y,n_hit.z,float(s.surface_seed & 1023u)*0.0371);
-                        float elev = 0.48 + 0.36 * (continent - 0.04) + 0.036 * (fbm3(n_hit*38.0+offset)-0.44);
+                        float macro_relief = reliefFraction(n_hit.x, n_hit.y, n_hit.z,
+                                                              float(s.surface_seed & 1023u)*0.0371, 0.04);
+                        float elev = saturate(0.24 + 0.72 * (continent - 0.04) + 0.23 * macro_relief);
                         float detail = fbm3(n_hit * 13.0 + offset.zyx);
                         float footprint = max(t_world * pixel_angle / s.radius, 1e-8);
                         float close = 1.0 - smoothstep(0.0004, 0.005, footprint);
                         float ridge = 1.0 - abs(2.0 * detail - 1.0);
-                        float fine = 0.5;
+                        float fine = fbm3(n_hit * 32.0 + offset);
                         if (close > 0.01)
                             fine = noise3D(n_hit * 780.0 + offset);
                         elev += close * 0.045 * (fine - 0.5);
@@ -599,6 +603,8 @@ public TraceSampleResult traceRelativisticSample(double2 pixel_pos,
                             float3 shore = lerp(float3(0.57,0.47,0.27),grass,smoothstep(0.49,0.53,elev));
                             float peaks = smoothstep(0.60,0.79,elev + ridge*0.045);
                             float3 land = lerp(shore,float3(0.32,0.29,0.25)*(0.5+ridge),peaks);
+                            float mountain = smoothstep(0.56, 0.86, macro_relief + ridge * 0.08);
+                            land = lerp(land, float3(0.21,0.24,0.20) * (0.72 + 0.42 * ridge), mountain * 0.72);
                             land = lerp(land, grass, smoothstep(0.50, 0.57, elev));
                             float snow = smoothstep(0.68, 0.92, latitude + elev * 0.18);
                             land = lerp(land, float3(0.84,0.87,0.88), snow * smoothstep(0.50, 0.76, elev));
@@ -650,6 +656,13 @@ public TraceSampleResult traceRelativisticSample(double2 pixel_pos,
                         float3 lit_rgb  = (surf_rgb * (1.0 - 0.35 * clouds) * (day_term * 1.15 + 0.008)
                                          + float3(1.0, 0.96, 0.90) * glint * 0.95)
                                          + float3(0.78, 0.82, 0.88) * (clouds * (day_term * 0.92 + 0.006));
+                        if (s.atmosphere_km > 0.0) {
+                            float horizon_haze = 1.0 - exp(-t_world / max(18.0, s.atmosphere_km * 0.42));
+                            float3 haze_rgb = s.material_id == 201u
+                                ? float3(0.23, 0.52, 0.82)
+                                : float3(0.64, 0.40, 0.24);
+                            lit_rgb = lerp(lit_rgb, haze_rgb * (0.55 + 0.45 * day_term), horizon_haze * 0.24);
+                        }
 
                         // Twinkling golden night-side city lights on inhabited ocean worlds
                         if ((s.surface_seed & 0x80000000u) != 0u && mu_sun < 0.04) {
