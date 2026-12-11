@@ -93,7 +93,7 @@ struct CameraBoostPC {
     uint32_t moving_group_count;
     float    visual_time_s;
     uint32_t atmosphere_index; // Nearest world with a visible atmospheric shell, or UINT32_MAX.
-    uint32_t pad_atmo;
+    float    space_visibility;
     uint64_t mesh_table_bda; // Optional BDA to MeshGeomEntry[] for exact 3D BVH8 triangle normals
 };
 static_assert(sizeof(CameraBoostPC) == 256, "CameraBoostPC must be exactly 256 bytes");
@@ -111,7 +111,7 @@ struct alignas(16) AnalyticSphere {
     float    temp_k;           //  4 B: Rest blackbody temperature K (0 = non-thermal)
     uint32_t material_id;      //  4 B: 0 = Lambertian, 1 = Textured grid (SampleGrad), 2 = Blackbody beacon
     float    rest_bol_flux;    //  4 B: Reference rest bolometric radiance (for Rindler Gate 5)
-    uint32_t pad0;             //  4 B
+    float    atmosphere_km;    //  4 B: outer atmospheric boundary above the mean radius
     double   center_d[3];      // 24 B: Exact FP64 floating-origin center (1-100 AU & multi-ly)
     double   radius_d;
     float    light_dir[3];
@@ -329,6 +329,7 @@ struct CameraConfig {
     pc.t_obs_scene        = cfg.t_obs_scene;
     pc.moving_group_count = moving_group_count;
     pc.atmosphere_index   = UINT32_MAX;
+    pc.space_visibility   = 1.0f;
     pc.mesh_table_bda     = mesh_table_bda;
     return pc;
 }

@@ -9,7 +9,8 @@ enum class MapInput { Previous, Next, Open, Back, Approach, Warp, TimeScale };
 class ExplorationMap {
   public:
     void input(MapInput key, const explore::Atlas& atlas, explore::Navigation& nav);
-    void draw(const explore::Atlas& atlas, const explore::Position& ship, explore::Navigation& nav);
+    void draw(const explore::Atlas& atlas, const explore::Position& ship, explore::Navigation& nav,
+              float spaceVisibility);
     void locate(const explore::Atlas& atlas, const explore::Position& ship);
 
   private:

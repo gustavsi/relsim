@@ -42,9 +42,9 @@ System home() {
     return {"Helios",
             0,
             {0, 0, 0},
-            {{"Terra Nova", Kind::Ocean, {-9400, -3200, -19500}, 6371, 128, 0, true},
+            {{"Terra Nova", Kind::Ocean, {-9400, -3200, -19500}, 6371, 128, 0, true, terraNovaAtmosphereKm},
              {"Luna", Kind::Rock, {125000, 36000, -362000}, 1737, 17},
-             {"Ares IV", Kind::Desert, {26e6, -8.5e6, -73e6}, 3390, 801},
+             {"Ares IV", Kind::Desert, {26e6, -8.5e6, -73e6}, 3390, 801, 0, false, aresAtmosphereKm},
              {"Helios Prime", Kind::Star, {-56e6, 28e6, -135.9e6}, 696340, 13, 5778},
              {"Rigel Beacon", Kind::Star, {950e6, -320e6, -2500e6}, 54e6, 27, 12500},
              {"Jump Gate", Kind::Gate, {0, 0, -2.4}, 0.85, 0},
@@ -144,6 +144,22 @@ const char* description(Kind k) {
 
 bool hasSurface(Kind k) {
     return k == Kind::Ocean || k == Kind::Desert || k == Kind::Rock || k == Kind::Ice;
+}
+
+double atmosphereHeightKm(const Body& body) {
+    if (body.atmosphereOverrideKm > 0) return body.atmosphereOverrideKm;
+    switch (body.kind) {
+    case Kind::Ocean: case Kind::Desert: case Kind::Cloud:
+    case Kind::Gas: case Kind::RingedGas: case Kind::IceGiant:
+        return body.radius * 0.014;
+    default:
+        return 0;
+    }
+}
+
+float starfieldVisibility(double altitudeKm, double atmosphereKm) {
+    if (atmosphereKm <= 0) return 1.0f;
+    return float(glm::smoothstep(atmosphereKm, atmosphereKm * 1.20, altitudeKm));
 }
 
 double surfaceRadius(const Body& b, glm::dvec3 n) {
@@ -357,7 +373,7 @@ void Navigation::toggleLanding(const Atlas& atlas, const Position& ship) {
             return;
         }
         landing = {Gear::Descending, {ship.system, i}, up, std::max(0.0, altitude), 0,
-                   std::clamp(4.0 + altitude * 1.4, 4.0, 24.0)};
+                   std::clamp(2.8 + altitude * 0.38, 2.8, 8.5)};
         notify("Gear down / powered descent");
         return;
     }

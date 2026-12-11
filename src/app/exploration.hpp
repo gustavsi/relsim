@@ -18,6 +18,9 @@ enum class Kind { Ocean, Rock, Desert, Ice, Gas, RingedGas, IceGiant, Cloud, Sta
 const char* description(Kind kind);
 bool hasSurface(Kind kind);
 
+inline constexpr double terraNovaAtmosphereKm = 420.0;
+inline constexpr double aresAtmosphereKm = 180.0;
+
 struct Body {
     std::string name;
     Kind kind;
@@ -26,8 +29,11 @@ struct Body {
     uint32_t seed;
     float temperature = 0;
     bool settled = false;
+    double atmosphereOverrideKm = 0;
 };
 
+double atmosphereHeightKm(const Body& body);
+float starfieldVisibility(double altitudeKm, double atmosphereKm);
 double surfaceRadius(const Body& body, glm::dvec3 normal);
 
 struct System {

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "app/exploration.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <array>
@@ -102,11 +104,11 @@ inline uint32_t contractReward(uint32_t idx) noexcept {
 
 inline const std::array<PlanetaryBodyInfo, 6>& systemBodies() noexcept {
     static const std::array<PlanetaryBodyInfo, 6> kBodies = {{
-        {"Terra Nova",          {  -9400.0,   -3200.0,   -19500.0},   6371.0,  420.0, {0.14f, 0.44f, 1.05f}, 1.00f,
+        {"Terra Nova",          {  -9400.0,   -3200.0,   -19500.0},   6371.0, explore::terraNovaAtmosphereKm, {0.14f, 0.44f, 1.05f}, 1.00f,
          "R=6,371 km | 1.00 G | N2-O2 Ocean Biosphere | v_esc=11.2 km/s", 25000, false, false},
         {"Luna",                { 125000.0,   36000.0,  -362000.0},   1737.0,    0.0, {0.0f,  0.0f,  0.0f }, 0.165f,
          "R=1,737 km | 0.16 G | Anorthosite Cratered Moon | v_esc=2.38 km/s", 20000, false, false},
-        {"Ares IV",             {  26.0e6,    -8.5e6,    -73.0e6 },   3390.0,  180.0, {0.78f, 0.36f, 0.16f}, 0.38f,
+        {"Ares IV",             {  26.0e6,    -8.5e6,    -73.0e6 },   3390.0, explore::aresAtmosphereKm, {0.78f, 0.36f, 0.16f}, 0.38f,
          "R=3,390 km | 0.38 G | Thin CO2 Desert World | v_esc=5.03 km/s", 30000, false, false},
         {"Helios Prime",  { -56.0e6,    28.0e6,   -135.9e6 }, 696340.0,    0.0, {0.0f,  0.0f,  0.0f }, 27.9f,
          "G2V Main Sequence | T=5,778 K | R=696,340 km (109x Earth) | 1.00 M_sun", 45000, true, false},
@@ -220,12 +222,15 @@ inline EliteTickEvents tickEliteGameplay(EliteGameState& gs,
                 }
 
                 // Atmospheric aerodynamic drag & fiery re-entry plasma when entering fast!
-                const double safe_atmo_kms = 4.0 + (alt / b.atmo_height_km) * 140.0;
+                const double safe_atmo_kms = 4.0 + std::clamp(alt / b.atmo_height_km, 0.0, 1.0) * 140.0;
                 if (spd_kms > safe_atmo_kms) {
                     const double excess = (spd_kms - safe_atmo_kms) / std::max(safe_atmo_kms, 10.0);
                     gs.reentry_heat = static_cast<float>(std::clamp(excess * gs.atmo_density * 1.4, 0.0, 1.0));
-                    const double drag = std::exp(-dt_s * (1.2 + 3.5 * gs.atmo_density));
-                    u_world *= drag;
+                    const double safeBeta = safe_atmo_kms / kC_KmS;
+                    const double safeU = safeBeta / std::sqrt(1.0 - safeBeta * safeBeta);
+                    const double speedU = glm::length(u_world);
+                    const double drag = -std::expm1(-dt_s * (1.2 + 3.5 * gs.atmo_density));
+                    u_world *= 1.0 - drag * (1.0 - safeU / speedU);
                     gs.heat_pct = std::min(100.0f, gs.heat_pct + gs.reentry_heat * 18.0f * static_cast<float>(dt_s));
                 }
             }

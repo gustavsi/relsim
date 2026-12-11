@@ -18,7 +18,7 @@ public struct AnalyticSphere {
     public float  temp_k;
     public uint   material_id;
     public float  rest_bol_flux;
-    public uint   pad0;
+    public float  atmosphere_km;
     public double center_d_x;
     public double center_d_y;
     public double center_d_z;
@@ -121,6 +121,6 @@ public struct CameraBoostPC {
     public uint             moving_group_count;
     public float            visual_time_s;
     public uint             atmosphere_index;
-    public uint             pad_atmo;
+    public float            space_visibility;
     public uint64_t         mesh_table_bda;
 };

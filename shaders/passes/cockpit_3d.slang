@@ -436,8 +436,8 @@ float3 shadeCanopyGlassAndHolo(float3 rd, float3 ext_xyz, float exp_inv) {
     }
 
     // 3. Subtle 3D Relativistic Warp Dust Streaks when moving through space
-    if ((pc.flags & 2u) != 0u && (pc.beta > 0.008 || pc.throttle_rt > 0.05)) {
-        float spd = clamp(pc.beta * 1.4 + pc.throttle_rt * 0.35, 0.0, 1.6);
+    if ((pc.flags & 2u) != 0u && pc.beta > 0.008) {
+        float spd = clamp(pc.beta * 1.4, 0.0, 1.4);
         float3 v_r = normalize(cross(v_dir, float3(0.0, 1.0, 0.0001)));
         float3 v_u = normalize(cross(v_r, v_dir));
         float  ca  = dot(rd, v_dir);

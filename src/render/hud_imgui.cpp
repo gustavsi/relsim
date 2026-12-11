@@ -196,9 +196,8 @@ void drawSpaceshipCockpitOverlay(const HudControlState& ctrl, const HudTelemetry
             const char* mode_tag = ck.reverse_flight         ? "REVERSE"
                                  : (ck.throttle_rt > 0.08f)  ? "MAIN DRIVE"
                                  : (ck.brake_lt > 0.08f)     ? "RETRO BRAKE"
-                                 : ctrl.uncoupled_drift      ? "EINSTEIN DRIFT"
-                                 : (rs.beta > 0.001)         ? "REL CRUISE"
-                                                             : "STATION KEEP";
+                                 : (kms > 0.001)             ? "COAST"
+                                                             : "AT REST";
 
             const float rx = center.x - arc_r - 22.0f;
             const float ry = center.y - 26.0f;
@@ -672,7 +671,7 @@ void HudImGui::buildScientificHud(HudControlState& ctrl, const HudTelemetry& tel
 
         ImGui::Checkbox("Helios contracts and credits", &ctrl.helios_contracts);
         ImGui::Checkbox("3D Spaceship Cockpit (C)", &ctrl.enable_cockpit_hud);
-        ImGui::Checkbox("Pure Einstein Inertial Drift (L3 / U)", &ctrl.uncoupled_drift);
+        ImGui::Checkbox("Surface speed assist (L3 / U)", &ctrl.surface_speed_assist);
         ImGui::Checkbox("Invert Pitch", &ctrl.invert_pitch);
         ImGui::SameLine();
         ImGui::Checkbox("Swap Sticks", &ctrl.swap_sticks);

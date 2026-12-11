@@ -310,7 +310,8 @@ float3 shadeAtmosphere(float3 base, AnalyticSphere s, float3 ro, float3 rd,
     float along = dot(c, rd);
     float3 perp = c - along * rd;
     float d2 = dot(perp, perp);
-    float height = s.radius * 0.014;
+    // Optical density is concentrated in the lower shell; the exosphere can extend much farther.
+    float height = min(s.atmosphere_km, s.radius * 0.014);
     float outer = s.radius + height;
     float disc = outer * outer - d2;
     if (disc <= 0.0) return base;
@@ -790,7 +791,7 @@ public TraceSampleResult traceRelativisticSample(double2 pixel_pos,
     }
 
     // 4. Sky background: pure CMB monopole (scene_mode==1, Gate 4) or Planck octahedral CMB + GNILC dust (scene_mode==0)
-    if (hit_id == 0.0) {
+    if (hit_id == 0.0 && pc.space_visibility > 0.0) {
         float D_spec = use_doppler ? D_obs : 1.0;
         if (pc.scene_mode == 1u) {
             float t_cmb_app = pc.cmb_temp_k * D_spec;
@@ -816,6 +817,7 @@ public TraceSampleResult traceRelativisticSample(double2 pixel_pos,
         }
     }
 
+    if (hit_id == 0.0) rad_xyz *= pc.space_visibility;
     if ((pc.flags & kRelFlagRichVisuals) != 0u && pc.atmosphere_index < pc.sphere_count) {
         float d2 = D_obs * D_obs;
         rad_xyz = shadeAtmosphere(rad_xyz, pc.spheres[pc.atmosphere_index], ro, rd, t_best,
@@ -862,7 +864,7 @@ public TraceSampleResult traceRelativisticSample(double2 pixel_pos,
                 float D_spec     = use_doppler ? D_obs : 1.0;
                 BlackbodyXYZ bb  = sampleBlackbodyLUT(blackbody_lut, st.teff_k * D_spec);
                 float omega_star = 3.14159265358979323846 * st.angular_radius_rad * st.angular_radius_rad;
-                rad_xyz += bb.xyz * (omega_star * inv_omega_px);
+                rad_xyz += bb.xyz * (omega_star * inv_omega_px * pc.space_visibility);
                 hit_id   = float(2000u + i);
             }
         }
