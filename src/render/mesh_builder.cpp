@@ -101,45 +101,47 @@ float hash3(const glm::vec3& p, uint32_t seed) {
 ProceduralMeshData generateStarshipMesh() {
     ProceduralMeshData m{};
 
-    // Central armored wedge fuselage (rear z=+0.55 to nose z=-0.85)
-    appendTaperedPrism(m,  0.55f, 0.42f, -0.14f, 0.16f,  -0.35f, 0.24f, -0.10f, 0.14f);
-    appendTaperedPrism(m, -0.35f, 0.24f, -0.10f, 0.14f,  -0.88f, 0.04f, -0.03f, 0.02f);
-
-    // Raised dorsal cockpit canopy prism
-    appendTaperedPrism(m, -0.05f, 0.18f,  0.14f, 0.24f,  -0.52f, 0.08f,  0.11f, 0.15f);
-
-    // Dorsal armored reactor spine
-    appendTaperedPrism(m,  0.52f, 0.14f,  0.15f, 0.25f,  -0.05f, 0.16f,  0.14f, 0.23f);
-
-    // Swept left & right delta main wings + beveled wingtip fins + forward weapon pods
-    for (float s : {-1.0f, 1.0f}) {
-        // Inner wing root
-        glm::mat4 mw = glm::translate(glm::mat4(1.0f), glm::vec3(s * 0.58f, -0.02f, 0.18f));
-        mw = glm::rotate(mw, s * -0.44f, glm::vec3(0.0f, 1.0f, 0.0f));
-        mw = glm::rotate(mw, s * -0.08f, glm::vec3(0.0f, 0.0f, 1.0f));
-        appendBox(m, mw, glm::vec3(0.38f, 0.055f, 0.36f));
-
-        // Outer swept wingtip blade
-        glm::mat4 mo = glm::translate(glm::mat4(1.0f), glm::vec3(s * 0.96f, -0.05f, 0.34f));
-        mo = glm::rotate(mo, s * -0.58f, glm::vec3(0.0f, 1.0f, 0.0f));
-        mo = glm::rotate(mo, s * -0.14f, glm::vec3(0.0f, 0.0f, 1.0f));
-        appendBox(m, mo, glm::vec3(0.28f, 0.035f, 0.22f));
-
-        // Angled vertical wingtip stabilizer fin
-        glm::mat4 mf = glm::translate(glm::mat4(1.0f), glm::vec3(s * 1.12f, 0.10f, 0.44f));
-        mf = glm::rotate(mf, s * 0.24f, glm::vec3(0.0f, 0.0f, 1.0f));
-        mf = glm::rotate(mf, -0.25f, glm::vec3(1.0f, 0.0f, 0.0f));
-        appendBox(m, mf, glm::vec3(0.028f, 0.18f, 0.18f));
-
-        // Twin rear hexagonal fusion engine nacelles (z = +0.15 .. +0.72)
-        glm::mat4 me = glm::translate(glm::mat4(1.0f), glm::vec3(s * 0.30f, -0.01f, 0.0f));
-        appendCylinderZ(m, 8, 0.145f, 0.125f, 0.15f, 0.72f, me);
-
-        // Forward hardpoint pulse cannon pod
-        glm::mat4 mp = glm::translate(glm::mat4(1.0f), glm::vec3(s * 0.48f, -0.09f, -0.18f));
-        appendCylinderZ(m, 6, 0.045f, 0.025f, 0.06f, -0.45f, mp);
+    // Loft the pressure hull through elliptical frames, from the survey nose to the engine deck.
+    struct Frame { float z, width, height, centerY; };
+    auto loft = [&](std::initializer_list<Frame> frames, float offsetX, float sweep) {
+        constexpr int sides = 12;
+        uint32_t base = static_cast<uint32_t>(m.vertices.size());
+        uint32_t ring = 0;
+        for (const auto& f : frames) {
+            for (int j = 0; j < sides; ++j) {
+                float angle = kTwoPi * j / sides;
+                m.vertices.emplace_back(offsetX + sweep*f.z + f.width*std::cos(angle),
+                                        f.centerY + f.height*std::sin(angle), f.z);
+            }
+            if (ring > 0) for (uint32_t j = 0; j < sides; ++j) {
+                uint32_t i = base + (ring-1)*sides, k = (j+1)%sides;
+                m.indices.insert(m.indices.end(), {i+j,i+k,i+j+sides, i+k,i+k+sides,i+j+sides});
+            }
+            ++ring;
+        }
+        for (uint32_t j = 1; j + 1 < sides; ++j) {
+            m.indices.insert(m.indices.end(), {base,base+j+1,base+j});
+            uint32_t end = base + (ring-1)*sides;
+            m.indices.insert(m.indices.end(), {end,end+j,end+j+1});
+        }
+    };
+    loft({{-1.12f,.048f,.035f,-.018f},{-.76f,.19f,.105f,.0f},{-.32f,.30f,.14f,.025f},
+          {.18f,.38f,.18f,.025f},{.47f,.36f,.16f,.0f},{.68f,.25f,.10f,-.025f}},0,0);
+    loft({{-.68f,.04f,.02f,.085f},{-.47f,.14f,.105f,.13f},{-.18f,.19f,.14f,.14f},
+          {.06f,.175f,.09f,.145f},{.23f,.11f,.035f,.15f}},0,0);
+    for (float side : {-1.0f, 1.0f}) {
+        // Swept lifting surfaces with narrow leading edges and faceted twin engine nacelles.
+        glm::mat4 wing = glm::translate(glm::mat4(1), glm::vec3(side*.59f,-.024f,.075f));
+        wing = glm::rotate(wing,side*.52f,glm::vec3(0,1,0));
+        appendTaperedPrism(m,.44f,.49f,-.043f,.047f, -.36f,.085f,-.016f,.017f,wing);
+        loft({{-.56f,.028f,.036f,-.045f},{-.28f,.11f,.115f,-.02f},{.22f,.165f,.16f,-.016f},
+              {.58f,.18f,.155f,-.01f},{.77f,.14f,.128f,0}},side*.53f,0);
+        glm::mat4 nozzle = glm::translate(glm::mat4(1),glm::vec3(side*.53f,0,0));
+        appendCylinderZ(m,12,.13f,.107f,.74f,.82f,nozzle);
+        glm::mat4 fin = glm::translate(glm::mat4(1),glm::vec3(side*.62f,.1f,.46f));
+        fin = glm::rotate(fin,-side*.55f,glm::vec3(0,0,1));
+        appendTaperedPrism(m,.25f,.024f,-.03f,.28f, -.18f,.034f,-.04f,.01f,fin);
     }
-
     return m;
 }
 

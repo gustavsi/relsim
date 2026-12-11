@@ -22,3 +22,5 @@ This project's offline asset pipeline (`tools/assets/`) is designed to ingest an
 5. **Colorimetry & Atmospheric Scattering Models:**
    - CIE 1931 2° analytical multi-lobe Gaussian CMFs: Wyman, Sloan & Shirley (2013), *JCGT*.
    - Precomputed atmospheric scattering (adapted to 16 logarithmic bands): Bruneton & Neyret (2008) / Nishita.
+
+6. **Barlow Medium** by the Barlow Project Authors, distributed under the SIL Open Font License 1.1. The license and copyright notice accompany the font in [fonts/Barlow-OFL.txt](fonts/Barlow-OFL.txt).

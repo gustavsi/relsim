@@ -10,6 +10,7 @@
 #include "core/ktx2_loader.hpp"
 #include "core/timestamp_profiler.hpp"
 #include "core/vk_context.hpp"
+#include "core/runtime_paths.hpp"
 #include "core/vma_allocator.hpp"
 #include "physics/relativity_fp64.hpp"
 #include "render/atmosphere_lut.hpp"
@@ -109,8 +110,9 @@ int runHeadlessVerify(const HeadlessVerifyOptions& opts) {
         return 1;
     }
 
-    const std::string shader_dir = RELSIM_SHADER_DIR;
-    const std::string assets_dir = RELSIM_ASSETS_DIR;
+    const core::RuntimePaths runtime;
+    const auto& shader_dir = runtime.shaders;
+    const auto& assets_dir = runtime.assets;
 
     auto linear_img = core::createImage2D(
         ctx, opts.width, opts.height, VK_FORMAT_R32G32B32A32_SFLOAT,

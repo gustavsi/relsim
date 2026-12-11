@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <array>
 #include <cstdint>
 #include <string>
@@ -100,17 +102,17 @@ inline uint32_t contractReward(uint32_t idx) noexcept {
 
 inline const std::array<PlanetaryBodyInfo, 6>& systemBodies() noexcept {
     static const std::array<PlanetaryBodyInfo, 6> kBodies = {{
-        {"TERRA NOVA",          {  -9400.0,   -3200.0,   -19500.0},   6371.0,  420.0, {0.14f, 0.44f, 1.05f}, 1.00f,
+        {"Terra Nova",          {  -9400.0,   -3200.0,   -19500.0},   6371.0,  420.0, {0.14f, 0.44f, 1.05f}, 1.00f,
          "R=6,371 km | 1.00 G | N2-O2 Ocean Biosphere | v_esc=11.2 km/s", 25000, false, false},
-        {"LUNA",                { 125000.0,   36000.0,  -362000.0},   1737.0,    0.0, {0.0f,  0.0f,  0.0f }, 0.165f,
+        {"Luna",                { 125000.0,   36000.0,  -362000.0},   1737.0,    0.0, {0.0f,  0.0f,  0.0f }, 0.165f,
          "R=1,737 km | 0.16 G | Anorthosite Cratered Moon | v_esc=2.38 km/s", 20000, false, false},
-        {"ARES IV",             {  26.0e6,    -8.5e6,    -73.0e6 },   3390.0,  180.0, {0.78f, 0.36f, 0.16f}, 0.38f,
+        {"Ares IV",             {  26.0e6,    -8.5e6,    -73.0e6 },   3390.0,  180.0, {0.78f, 0.36f, 0.16f}, 0.38f,
          "R=3,390 km | 0.38 G | Thin CO2 Desert World | v_esc=5.03 km/s", 30000, false, false},
-        {"HELIOS PRIME (SUN)",  { -56.0e6,    28.0e6,   -135.9e6 }, 696340.0,    0.0, {0.0f,  0.0f,  0.0f }, 27.9f,
+        {"Helios Prime",  { -56.0e6,    28.0e6,   -135.9e6 }, 696340.0,    0.0, {0.0f,  0.0f,  0.0f }, 27.9f,
          "G2V Main Sequence | T=5,778 K | R=696,340 km (109x Earth) | 1.00 M_sun", 45000, true, false},
-        {"GARGANTUA (SGR A*)",  { 205.0e6,    72.0e6,   -592.0e6 }, 12.0e6,      0.0, {0.0f,  0.0f,  0.0f }, 999.0f,
+        {"Gargantua",  { 205.0e6,    72.0e6,   -592.0e6 }, 12.0e6,      0.0, {0.0f,  0.0f,  0.0f }, 999.0f,
          "SMBH | R_s=12,000,000 km | M=4.15e6 M_sun | Photon Sphere=1.5 R_s", 120000, false, true},
-        {"RIGEL BEACON",        { 950.0e6,  -320.0e6,  -2500.0e6 },  54.0e6,     0.0, {0.0f,  0.0f,  0.0f }, 0.50f,
+        {"Rigel Beacon",        { 950.0e6,  -320.0e6,  -2500.0e6 },  54.0e6,     0.0, {0.0f,  0.0f,  0.0f }, 0.50f,
          "B8Ia Blue Supergiant | T=12,500 K | R=78 R_sun | L=120,000 L_sun", 65000, true, false},
     }};
     return kBodies;
@@ -125,7 +127,7 @@ inline EliteTickEvents tickEliteGameplay(EliteGameState& gs,
                                          bool laser_held,
                                          bool scan_pressed,
                                          const std::string& locked_target_name,
-                                         double dt_s) {
+                                         bool in_home_system, bool contracts, double dt_s) {
     EliteTickEvents ev{};
     const auto& bodies = systemBodies();
     constexpr double kC_KmS = 299792.458;
@@ -141,16 +143,18 @@ inline EliteTickEvents tickEliteGameplay(EliteGameState& gs,
     }
 
     // 1. Evaluate nearest planet/moon for Orbital Approach, Atmospheric Entry, and Surface Glide!
+    const bool was_out = !gs.in_atmosphere;
+    gs.nearest_body.clear();
     gs.in_orbital_mode = false;
     gs.in_atmosphere   = false;
     gs.atmo_density    = 0.0f;
     gs.reentry_heat    = 0.0f;
     gs.fuel_scoop      = 0.0f;
 
-    const glm::dvec3 vel_kms = u_world * kC_KmS;
+    const glm::dvec3 vel_kms = u_world * (kC_KmS / gamma);
     const double     spd_kms = glm::length(vel_kms);
 
-    for (size_t i = 0; i < bodies.size(); ++i) {
+    for (size_t i = 0; in_home_system && i < bodies.size(); ++i) {
         const auto& b = bodies[i];
         const glm::dvec3 from_center = ship_pos_km - b.world_km;
         const double dist = glm::length(from_center);
@@ -198,7 +202,6 @@ inline EliteTickEvents tickEliteGameplay(EliteGameState& gs,
             gs.atmo_up         = glm::vec3(n_up);
 
             if (b.atmo_height_km > 0.0 && alt < b.atmo_height_km) {
-                const bool was_out = !gs.in_atmosphere;
                 gs.in_atmosphere = true;
                 const double h_frac = std::clamp(1.0 - alt / b.atmo_height_km, 0.0, 1.0);
                 gs.atmo_density  = static_cast<float>(std::pow(h_frac, 1.45));
@@ -227,16 +230,6 @@ inline EliteTickEvents tickEliteGameplay(EliteGameState& gs,
                 }
             }
 
-            // Smooth ventral hover-thruster surface floor at 0.35 km (350 m) above ground!
-            constexpr double kMinAltKm = 0.35;
-            if (alt < kMinAltKm && dist > 1.0) {
-                ship_pos_km = b.world_km + n_up * (b.radius_km + kMinAltKm);
-                const double inward = glm::dot(u_world, n_up);
-                if (inward < 0.0) {
-                    u_world -= n_up * inward;
-                }
-                gs.altitude_km = kMinAltKm;
-            }
             break;
         }
     }
@@ -255,6 +248,11 @@ inline EliteTickEvents tickEliteGameplay(EliteGameState& gs,
     gs.shield_pct = std::min(100.0f, gs.shield_pct + 4.0f * static_cast<float>(dt_s));
 
     // 3. Relativistic Discovery Exo-Scanner (Press A / F)
+    if (!in_home_system || !contracts) {
+        gs.scanning_active = false;
+        gs.scan_wave = gs.scan_progress = 0;
+        return ev;
+    }
     if (scan_pressed && !gs.scanning_active) {
         gs.scanning_active  = true;
         gs.scan_progress    = 0.0f;
@@ -273,7 +271,7 @@ inline EliteTickEvents tickEliteGameplay(EliteGameState& gs,
             gs.scanning_active = false;
             gs.scan_progress   = 0.0f;
             bool matched_body  = false;
-            for (size_t i = 0; i < bodies.size(); ++i) {
+            for (size_t i = 0; in_home_system && i < bodies.size(); ++i) {
                 if (gs.scan_target_name == bodies[i].name) {
                     matched_body = true;
                     gs.last_scan_fact = bodies[i].astro_fact;

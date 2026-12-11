@@ -41,7 +41,7 @@ enum RelativisticFlags : uint32_t {
     kRelFlagAllPhysics      = kRelFlagAberration | kRelFlagDopplerShift | kRelFlagBeamingD4 | kRelFlagFiniteLightTime,
 };
 
-// Push constant layout shared verbatim with shaders/common/types.slang (240 B <= 256 B Vulkan 1.4)
+// Push constant layout shared verbatim with shaders/common/types.slang (256 B <= 256 B Vulkan 1.4)
 struct CameraBoostPC {
     // 9 pre-projected camera basis scalars in velocity basis (v_hat, e1, e2)
     double f_para;
@@ -91,13 +91,15 @@ struct CameraBoostPC {
     uint64_t probe_bda;
     double   t_obs_scene; // c * t_obs in scene length units (meters or light-years)
     uint32_t moving_group_count;
-    uint32_t pad_m2;
+    float    visual_time_s;
+    uint32_t atmosphere_index; // Nearest world with a visible atmospheric shell, or UINT32_MAX.
+    uint32_t pad_atmo;
     uint64_t mesh_table_bda; // Optional BDA to MeshGeomEntry[] for exact 3D BVH8 triangle normals
 };
-static_assert(sizeof(CameraBoostPC) == 248, "CameraBoostPC must be exactly 248 bytes");
+static_assert(sizeof(CameraBoostPC) == 256, "CameraBoostPC must be exactly 256 bytes");
 static_assert(sizeof(CameraBoostPC) <= 256, "CameraBoostPC must fit inside 256-byte Vulkan 1.4 push constants");
 
-// Analytic sphere descriptor (96 bytes, 16-byte aligned)
+// Analytic sphere descriptor (112 bytes, 16-byte aligned)
 // Includes FP64 floating-origin relative center & radius for exact 1-pixel probe retarded clock
 struct alignas(16) AnalyticSphere {
     float    center[3];        // 12 B: Floating-origin relative center in FP32
@@ -111,9 +113,11 @@ struct alignas(16) AnalyticSphere {
     float    rest_bol_flux;    //  4 B: Reference rest bolometric radiance (for Rindler Gate 5)
     uint32_t pad0;             //  4 B
     double   center_d[3];      // 24 B: Exact FP64 floating-origin center (1-100 AU & multi-ly)
-    double   radius_d;         //  8 B: Exact FP64 radius
+    double   radius_d;
+    float    light_dir[3];
+    uint32_t surface_seed;
 };
-static_assert(sizeof(AnalyticSphere) == 96);
+static_assert(sizeof(AnalyticSphere) == 112);
 
 // Moving kinematic TLAS group descriptor (64 bytes, 16-byte aligned)
 struct alignas(16) MovingTlasGroup {
@@ -242,7 +246,7 @@ struct CameraConfig {
     int        fp64_gate_override = -1; // -1: auto, 0: force CF-FP32, 1: wave-gated FP64, 2: force FP64
 };
 
-// Build 240-byte push constants pre-projected onto (v_hat, e1, e2) in FP64
+// Build 256-byte push constants pre-projected onto (v_hat, e1, e2) in FP64
 [[nodiscard]] inline CameraBoostPC buildCameraBoostPC(const CameraConfig& cfg,
                                                       uint64_t spheres_bda,
                                                       uint32_t sphere_count,
@@ -324,7 +328,7 @@ struct CameraConfig {
     pc.probe_bda          = probe_bda;
     pc.t_obs_scene        = cfg.t_obs_scene;
     pc.moving_group_count = moving_group_count;
-    pc.pad_m2             = 0;
+    pc.atmosphere_index   = UINT32_MAX;
     pc.mesh_table_bda     = mesh_table_bda;
     return pc;
 }

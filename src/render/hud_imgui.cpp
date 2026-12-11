@@ -1,5 +1,6 @@
 #include "render/hud_imgui.hpp"
 #include "core/vk_context.hpp"
+#include "core/runtime_paths.hpp"
 
 #if RELSIM_HAS_SDL3
 #include <SDL3/SDL.h>
@@ -354,7 +355,7 @@ void drawSpaceshipCockpitOverlay(const HudControlState& ctrl, const HudTelemetry
                 std::snprintf(tag, sizeof(tag), "%s %s", m.name.c_str(), dbuf);
                 dl->AddText(ImVec2(p.x + 9.0f, p.y - 7.0f), IM_COL32(190, 225, 240, 165), tag);
             }
-        } else if (m.kind == 0) {
+        } else if (m.is_destination) {
             // Off-screen Home Jump Gate edge pointer so pilot NEVER gets lost in deep 3D space!
             const float pad = 42.0f;
             const float ex = std::clamp(m.sx, pad, w - pad);
@@ -369,7 +370,7 @@ void drawSpaceshipCockpitOverlay(const HudControlState& ctrl, const HudTelemetry
             dl->AddTriangleFilled(tip, b1, b2, c_amber);
             char dbuf[32], htag[64];
             formatRealDistanceKm(m.dist_km, dbuf, sizeof(dbuf));
-            std::snprintf(htag, sizeof(htag), "HOME %s", dbuf);
+            std::snprintf(htag, sizeof(htag), "%s %s", m.name.c_str(), dbuf);
             dl->AddText(ImVec2(ex - 36.0f, ey + 11.0f), c_amber, htag);
         }
     }
@@ -451,7 +452,7 @@ void drawSpaceshipCockpitOverlay(const HudControlState& ctrl, const HudTelemetry
     }
 
     // Top-right: Pilot Rank, Credits, Active Contract & Vision/FPS
-    {
+    if (!ck.active_contract.empty()) {
         const double fps = (tel.frame_ms > 1e-4) ? (1000.0 / tel.frame_ms) : 0.0;
         char r1[128], r2[144];
         std::snprintf(r1, sizeof(r1), "CMDR %s  •  %llu CR  •  %.0f FPS",
@@ -473,7 +474,7 @@ void drawSpaceshipCockpitOverlay(const HudControlState& ctrl, const HudTelemetry
         std::snprintf(sys_buf, sizeof(sys_buf), "SHD %.0f%%   FUEL %.0f%%   HEAT %.0f%%",
                       ck.shield_pct, ck.fuel_pct, ck.heat_pct);
         const ImVec2 ssz = ImGui::CalcTextSize(sys_buf);
-        const float  sy  = h - 32.0f;
+        const float  sy  = h - 130.0f;
         const ImU32  hcol = (ck.heat_pct > 75.0f) ? IM_COL32(255, 95, 50, 240) : c_text_sub;
         dl->AddRectFilled(ImVec2(14.0f, sy - 3.0f), ImVec2(30.0f + ssz.x, sy + ssz.y + 4.0f), c_panel_bg, 5.0f);
         dl->AddText(ImVec2(22.0f, sy), hcol, sys_buf);
@@ -519,7 +520,8 @@ bool HudImGui::init(const core::VulkanContext& ctx,
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
-    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    io.Fonts->AddFontFromFileTTF((core::RuntimePaths{}.assets + "/fonts/Barlow-Medium.ttf").c_str(), 15.0f);
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
     ImGui::StyleColorsDark();
 
     // Scale UI style gracefully for HDR10 PQ / Extended Linear comfort (~200 nits SDR white)
@@ -600,12 +602,17 @@ void HudImGui::processEvent(const SDL_Event& ev) {
 #endif
 }
 
-void HudImGui::beginFrame() {
+void HudImGui::beginFrame(bool gamepadMenu) {
 #if RELSIM_HAS_SDL3
     if (!initialized_) return;
+    auto& flags = ImGui::GetIO().ConfigFlags;
+    if (gamepadMenu) flags |= ImGuiConfigFlags_NavEnableGamepad;
+    else flags &= ~ImGuiConfigFlags_NavEnableGamepad;
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplSDL3_NewFrame();
     ImGui::NewFrame();
+#else
+    (void)gamepadMenu;
 #endif
 }
 
@@ -656,14 +663,15 @@ void HudImGui::buildScientificHud(HudControlState& ctrl, const HudTelemetry& tel
             "Scientific Raw (1:1)",
         };
         int vmode = static_cast<int>(ctrl.vision_mode);
-        if (ImGui::Combo("Eye / Vision (A / V)", &vmode, vision_names, 4)) {
+        if (ImGui::Combo("Eye / Vision (V)", &vmode, vision_names, 4)) {
             ctrl.vision_mode    = static_cast<VisionAdaptationMode>(vmode);
             ctrl.bloom_strength = getVisionProfile(ctrl.vision_mode).default_bloom;
         }
         ImGui::SliderFloat("Star Brightness", &ctrl.star_brightness_mult, 0.10f, 6.0f, "%.2fx",
                            ImGuiSliderFlags_Logarithmic);
 
-        ImGui::Checkbox("3D Spaceship Cockpit (X / C)", &ctrl.enable_cockpit_hud);
+        ImGui::Checkbox("Helios contracts and credits", &ctrl.helios_contracts);
+        ImGui::Checkbox("3D Spaceship Cockpit (C)", &ctrl.enable_cockpit_hud);
         ImGui::Checkbox("Pure Einstein Inertial Drift (L3 / U)", &ctrl.uncoupled_drift);
         ImGui::Checkbox("Invert Pitch", &ctrl.invert_pitch);
         ImGui::SameLine();
@@ -676,7 +684,7 @@ void HudImGui::buildScientificHud(HudControlState& ctrl, const HudTelemetry& tel
 
         if (ImGui::Button("Full Stop (B)"))      ctrl.rapidity_eta = 0.0;
         ImGui::SameLine();
-        if (ImGui::Button("Home System (Y)"))    ctrl.reset_position_req = true;
+        if (ImGui::Button("Home System (Home)"))    ctrl.reset_position_req = true;
         ImGui::SameLine();
         if (ImGui::Button("Center Head (R3)"))   ctrl.recenter_head_req = true;
 
@@ -704,8 +712,6 @@ void HudImGui::buildScientificHud(HudControlState& ctrl, const HudTelemetry& tel
             ImGui::SameLine();
             ImGui::Checkbox("Spatial Flight", &ctrl.enable_spatial_flight);
 
-            ImGui::SliderFloat("Local Flight Speed", &ctrl.flight_speed_scale, 0.0f, 60.0f, "%.1f u/s");
-            ImGui::SliderFloat("Starfield Parsec Speed", &ctrl.interstellar_pc_rate, 0.0f, 10.0f, "%.2f pc/s");
             ImGui::SliderFloat("Turn Sensitivity", &ctrl.stick_sensitivity, 0.4f, 3.0f, "%.2f");
 
             float log_fov = static_cast<float>(std::log10(std::clamp(ctrl.vfov_deg, 0.001, 90.0)));

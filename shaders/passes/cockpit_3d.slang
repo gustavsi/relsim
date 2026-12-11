@@ -354,7 +354,7 @@ float3 shadePbrCockpit(float3 p, float3 n, float3 v_dir, int mat, float ao) {
     if (mat == 2) {
         float weave = 0.5 + 0.5 * sin(p.x * 220.0) * sin(p.z * 220.0);
         float seam  = smoothstep(0.47, 0.495, abs(frac(p.x * 3.4) - 0.5));
-        base_albedo = float3(0.042, 0.048, 0.058) * (0.90 + 0.14 * weave) * (1.0 - 0.45 * seam);
+        base_albedo = float3(0.10, 0.12, 0.125) * (0.90 + 0.14 * weave) * (1.0 - 0.45 * seam);
         rough       = 0.44;
         metallic    = 0.22;
     } else if (mat == 7) {
@@ -364,9 +364,10 @@ float3 shadePbrCockpit(float3 p, float3 n, float3 v_dir, int mat, float ao) {
     } else {
         float groove = smoothstep(0.46, 0.495, abs(frac(p.y * 7.5) - 0.5));
         float brush  = hash31(floor(p * float3(140.0, 26.0, 140.0)));
-        base_albedo  = float3(0.11, 0.125, 0.15) * (0.86 + 0.24 * brush) * (1.0 - 0.50 * groove);
+        float paint = smoothstep(0.02,0.04,abs(p.y+0.15));
+        base_albedo = lerp(float3(0.90,0.21,0.044),float3(0.53,0.56,0.51),paint) * (0.86 + 0.24 * brush) * (1.0 - 0.50 * groove);
         rough        = lerp(0.22, 0.34, brush);
-        metallic     = 0.90;
+        metallic     = 0.48;
     }
 
     float3 f0     = lerp(float3(0.04), base_albedo, metallic);
